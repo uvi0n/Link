@@ -1,0 +1,74 @@
+﻿
+using System;
+using System.IO;
+using System.Drawing;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace LincApp {
+static class Tests {
+  static void Require(bool ok,string s){if(!ok)throw new Exception(s);}
+  static void Fault(Task t){try{t.Wait(3000);}catch(AggregateException){}}
+  static Task RunHost(Host h,Func<string,int> approve,Action<int,System.Net.Security.SslStream,CancellationToken> session){
+    return Task.Run(()=>h.Run(approve,session));
+  }
+  public static void Run(){
+    Require(Invitation.Private(IPAddress.Parse("192.168.8.2"))&&!Invitation.Private(IPAddress.Loopback)&&!Invitation.Private(IPAddress.Parse("8.8.8.8")),"private address checks");
+    Require(Invitation.Private(IPAddress.Parse("100.100.1.1"))&&!Invitation.Private(IPAddress.Parse("100.128.1.1")),"overlay range checks");
+    var bytes=RemoteIo.Synthetic();var image=RemoteIo.Decode(bytes,bytes.Length);
+    Require(image.PixelWidth==320&&image.PixelHeight==180,"JPEG frame dimensions");
+    Require(!RemoteIo.JpegSize(new byte[]{1,2},2,out intW,out intH),"invalid JPEG");
+    Require(RemoteIo.CheckCommand(RemoteIo.Command(5,65535,65535))&&!RemoteIo.CheckCommand(RemoteIo.Command(7,91)),"validate input and block Windows key");
+    var p=RemoteIo.PointFor(new Rectangle(-1920,0,1920,1080),65535,65535);
+    Require(p.X==-1&&p.Y==1079,"coordinate limits");
+    using(var host=new Host(IPAddress.Loopback,TimeSpan.FromSeconds(15),true)){
+      var show=new ManualResetEventSlim(false);var allow=new ManualResetEventSlim(false);int grants=0,frames=0;
+      var server=RunHost(host,ip=>{Interlocked.Increment(ref grants);show.Set();return allow.Wait(2500)?1:0;},(mode,s,c)=>{
+        Require(mode==1,"view grant");Interlocked.Increment(ref frames);Wire.Write(s,Wire.Frame,bytes,bytes.Length);
+        // A view-only host accepts no input command. Validate the real framing gate.
+        var body=new byte[5];int n;bool blocked=false;
+        try{Wire.Read(s,new byte[5],body,(t,k)=>RemoteIo.HostPacket(mode,t,k),out n);}
+        catch(IOException){blocked=true;}
+        Require(blocked,"view-only rejection");
+      });
+      var invitation=host.Invite.Encode();
+      bool unsafeBlocked=false;try{Invitation.Parse(invitation);}catch(FormatException){unsafeBlocked=true;}
+      Require(unsafeBlocked,"loopback blocked in normal use");
+      using(var wrong=new Guest()){
+        var bad=Invitation.Parse(invitation,true);bad.Pin[0]^=1;bool rejected=false;
+        try{wrong.Connect(bad,CancellationToken.None);}catch(AuthenticationException){rejected=true;}catch(IOException){rejected=true;}
+        Require(rejected,"certificate mismatch rejected");
+      }
+      using(var wrong=new Guest()){
+        var bad=Invitation.Parse(invitation,true);bad.Secret[0]^=1;
+        Require(wrong.Connect(bad,CancellationToken.None)==0,"wrong invitation token rejected");
+      }
+      Require(grants==0&&frames==0,"invalid peers never request approval");
+      using(var valid=new Guest()){
+        var c=Task.Run(()=>valid.Connect(Invitation.Parse(invitation,true),CancellationToken.None));
+        Require(show.Wait(3500)&&frames==0&&!c.IsCompleted,"no screen before consent");
+        allow.Set();Require(c.Wait(3500)&&c.Result==1,"approved viewer connected");
+        int n;var b=new byte[Wire.MaxFrame];
+        byte tag=Wire.Read(valid.Stream,new byte[5],b,(t,k)=>t==Wire.Frame&&k<=Wire.MaxFrame,out n);
+        Require(tag==Wire.Frame&&RemoteIo.Decode(b,n).PixelWidth==320,"encrypted frame arrives");
+        var bad=RemoteIo.Command(2,0,0);Wire.Write(valid.Stream,Wire.Input,bad,bad.Length);
+      }
+      Require(server.Wait(3500)&&frames==1&&grants==1,"session teardown");
+      using(var reused=new Guest()){
+        bool rejected=false;
+        try{reused.Connect(Invitation.Parse(invitation,true),CancellationToken.None);}catch(SocketException){rejected=true;}catch(TimeoutException){rejected=true;}
+        Require(rejected,"consumed invite cannot reconnect");
+      }
+    }
+    using(var h=new Host(IPAddress.Loopback,TimeSpan.FromSeconds(15),true)){
+      var run=RunHost(h,ip=>0,(m,s,c)=>{throw new Exception("Denied session sent screen.");});
+      using(var g=new Guest())Require(g.Connect(Invitation.Parse(h.Invite.Encode(),true),CancellationToken.None)==0,"deny handled");
+      Require(run.Wait(2500),"deny closes listener");
+    }
+  }
+  static int intW,intH;
+}
+}

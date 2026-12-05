@@ -1,0 +1,233 @@
+﻿
+using System;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Drawing.Drawing2D;
+using System.Net.Security;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Media.Imaging;
+
+namespace LincApp {
+static class RemoteIo {
+  [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+  [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h,IntPtr dc);
+  [DllImport("gdi32.dll")] static extern bool StretchBlt(IntPtr dest,int x,int y,int w,int h,IntPtr source,int sx,int sy,int sw,int sh,int rop);
+  [DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr dc,int mode);
+  [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flags);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint id);
+  [DllImport("user32.dll",SetLastError=true)] static extern uint SendInput(uint count,ref InputNative input,int size);
+  [StructLayout(LayoutKind.Sequential)] struct Mouse { public int x,y;public uint data,flags,time;public IntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] struct Keyboard { public ushort key,scan;public uint flags,time;public IntPtr extra; }
+  [StructLayout(LayoutKind.Explicit)] struct NativeUnion{[FieldOffset(0)]public Mouse m;[FieldOffset(0)]public Keyboard k;}
+  [StructLayout(LayoutKind.Sequential)] struct InputNative {public uint type;public NativeUnion data;}
+  static readonly int Owner=Process.GetCurrentProcess().Id;
+  static bool OwnWindow(IntPtr hwnd){
+    uint pid;if(hwnd==IntPtr.Zero)return false;
+    GetWindowThreadProcessId(GetAncestor(hwnd,2),out pid);return pid==Owner;
+  }
+  static bool NativeMouse(uint flags,uint data){
+    var i=new InputNative{type=0};i.data.m.flags=flags;i.data.m.data=data;
+    return SendInput(1,ref i,Marshal.SizeOf(typeof(InputNative)))==1;
+  }
+  static bool NativeKey(ushort key,bool up){
+    var i=new InputNative{type=1};i.data.k.key=key;
+    i.data.k.flags=(uint)(up?2:0)|((key>=0x21&&key<=0x2e)?1u:0u);
+    return SendInput(1,ref i,Marshal.SizeOf(typeof(InputNative)))==1;
+  }
+  public static bool KeyAllowed(int k){
+    return (k>=0x30&&k<=0x39)||(k>=0x41&&k<=0x5a)||(k>=0x60&&k<=0x6f)||
+      (k>=0x70&&k<=0x7b)||(k>=0xba&&k<=0xc0)||(k>=0xdb&&k<=0xde)||
+      k==8||k==9||k==13||k==16||k==17||k==18||k==27||k==32||k==0xa0||k==0xa1||k==0xa2||k==0xa3||k==0xa4||k==0xa5||
+      (k>=0x21&&k<=0x28)||k==0x2d||k==0x2e;
+  }
+  public static byte[] Command(byte kind,int a=0,int b=0){
+    return new[]{kind,(byte)a,(byte)(a>>8),(byte)b,(byte)(b>>8)};
+  }
+  public static bool CheckCommand(byte[] cmd){
+    if(cmd==null||cmd.Length<5||cmd[0]<1||cmd[0]>9)return false;
+    int a=cmd[1]|(cmd[2]<<8),b=cmd[3]|(cmd[4]<<8);
+    if(cmd[0]==6)return b==0&&((short)a)>=-480&&((short)a)<=480&&a!=0;
+    if(cmd[0]==7||cmd[0]==8)return b==0&&KeyAllowed(a);
+    if(cmd[0]==9)return a==0&&b==0;
+    return true;
+  }
+  public static Point PointFor(Rectangle bounds,int x,int y){
+    return new Point(bounds.X+(int)((bounds.Width-1)*(long)x/65535),bounds.Y+(int)((bounds.Height-1)*(long)y/65535));
+  }
+  sealed class Inputs:IDisposable {
+    readonly Rectangle area;readonly HashSet<ushort> keys=new HashSet<ushort>();
+    bool left,right;
+    public Inputs(Rectangle bounds){area=bounds;}
+    public void Apply(byte[] cmd){
+      int a=cmd[1]|(cmd[2]<<8),b=cmd[3]|(cmd[4]<<8);
+      switch(cmd[0]){
+        case 1:case 2:case 3:case 4:case 5:
+          var p=PointFor(area,a,b);bool deny=OwnWindow(WindowFromPoint(p));
+          if(!deny)SetCursorPos(p.X,p.Y);
+          if(cmd[0]==2&&!deny&&!left&&NativeMouse(2,0))left=true;
+          if(cmd[0]==3&&left){NativeMouse(4,0);left=false;}
+          if(cmd[0]==4&&!deny&&!right&&NativeMouse(8,0))right=true;
+          if(cmd[0]==5&&right){NativeMouse(16,0);right=false;}
+          break;
+        case 6:if(!OwnWindow(GetForegroundWindow()))NativeMouse(0x800,unchecked((uint)(int)(short)a));break;
+        case 7:if(!OwnWindow(GetForegroundWindow())&&NativeKey((ushort)a,false))keys.Add((ushort)a);break;
+        case 8:if(keys.Remove((ushort)a))NativeKey((ushort)a,true);break;
+        case 9:Dispose();break;
+      }
+    }
+    public void Dispose(){
+      if(left){NativeMouse(4,0);left=false;}
+      if(right){NativeMouse(16,0);right=false;}
+      foreach(var key in keys)NativeKey(key,true);
+      keys.Clear();
+    }
+  }
+  sealed class Capture:IDisposable {
+    readonly Rectangle bounds;
+    readonly Bitmap bitmap;
+    readonly Graphics target;
+    readonly byte[] pixels;
+    readonly System.Security.Cryptography.SHA256 digest=System.Security.Cryptography.SHA256.Create();
+    readonly IntPtr source;
+    readonly MemoryStream encoded=new MemoryStream(128*1024);
+    readonly EncoderParameters parameters=new EncoderParameters(1);
+    readonly ImageCodecInfo jpeg=ImageCodecInfo.GetImageEncoders().First(x=>x.FormatID==ImageFormat.Jpeg.Guid);
+    byte[] former;
+    public Capture(Rectangle r,int maxWidth,int maxHeight,int quality){
+      bounds=r;
+      double scale=Math.Min(1,Math.Min((double)maxWidth/r.Width,(double)maxHeight/r.Height));
+      bitmap=new Bitmap(Math.Max(1,(int)(r.Width*scale)),Math.Max(1,(int)(r.Height*scale)),PixelFormat.Format24bppRgb);
+      target=Graphics.FromImage(bitmap);
+      pixels=new byte[((bitmap.Width*3+3)&~3)*bitmap.Height];
+      parameters.Param[0]=new EncoderParameter(Encoder.Quality,(long)quality);
+      source=GetDC(IntPtr.Zero);
+      if(source==IntPtr.Zero){Dispose();throw new IOException("Экран недоступен.");}
+    }
+    public byte[] Next(out int size){
+      size=0;
+      var h=target.GetHdc();
+      try{
+        SetStretchBltMode(h,4);
+        if(!StretchBlt(h,0,0,bitmap.Width,bitmap.Height,source,bounds.X,bounds.Y,bounds.Width,bounds.Height,0x00cc0020))throw new IOException("Экран недоступен.");
+      }finally{target.ReleaseHdc(h);}
+      var p=bitmap.LockBits(new Rectangle(0,0,bitmap.Width,bitmap.Height),ImageLockMode.ReadOnly,PixelFormat.Format24bppRgb);
+      try{Marshal.Copy(p.Scan0,pixels,0,pixels.Length);}
+      finally{bitmap.UnlockBits(p);}
+      var hash=digest.ComputeHash(pixels);
+      if(Invitation.Same(former,hash))return null;
+      encoded.Position=0;encoded.SetLength(0);
+      bitmap.Save(encoded,jpeg,parameters);
+      if(encoded.Length>Wire.MaxFrame)throw new IOException("Кадр слишком большой. Попробуй экономный режим.");
+      former=hash;size=(int)encoded.Length;
+      return encoded.GetBuffer();
+    }
+    public void Dispose(){
+      if(source!=IntPtr.Zero)ReleaseDC(IntPtr.Zero,source);
+      digest.Dispose();encoded.Dispose();parameters.Dispose();target.Dispose();bitmap.Dispose();
+    }
+  }
+  public static bool HostPacket(int verdict,byte kind,int count){return (kind==Wire.Pulse&&count==0)||(verdict==2&&kind==Wire.Input&&count==5);}
+  public static void Serve(SslStream s,Rectangle bounds,int verdict,int preset,CancellationToken cancel,Action onDone){
+    var read=Task.Run(()=>{
+      using(var input=new Inputs(bounds)){
+        try {
+          byte[] h=new byte[5],b=new byte[5];int n,events=0;var interval=Stopwatch.StartNew();
+          while(!cancel.IsCancellationRequested){
+            byte type=Wire.Read(s,h,b,(t,k)=>HostPacket(verdict,t,k),out n);
+            if(type==Wire.Input){
+              if(interval.ElapsedMilliseconds>1000){interval.Restart();events=0;}
+              if(++events>220||!CheckCommand(b))throw new IOException("Недопустимый ввод.");
+              if(cancel.IsCancellationRequested)break;
+              input.Apply(b);
+            }
+          }
+        }finally{onDone();}
+      }
+    });
+    try{
+      int maxW=preset==0?960:preset==1?1280:1600,maxH=preset==0?540:preset==1?720:900;
+      int delay=preset==0?100:83, quality=preset==0?55:preset==1?68:76;
+      using(var cap=new Capture(bounds,maxW,maxH,quality)){
+        var heartbeat=Stopwatch.StartNew();int idle=0;
+        while(!cancel.IsCancellationRequested&&!read.IsCompleted){
+          var start=Stopwatch.StartNew();
+          int count;var frame=cap.Next(out count);
+          if(frame!=null){Wire.Write(s,Wire.Frame,frame,count);heartbeat.Restart();idle=0;}
+          else{
+            idle++;
+            if(heartbeat.ElapsedMilliseconds>=1100){Wire.Write(s,Wire.Pulse,null,0);heartbeat.Restart();}
+          }
+          cancel.WaitHandle.WaitOne(Math.Max(1,(idle>=8?220:delay)-(int)start.ElapsedMilliseconds));
+        }
+      }
+    }finally{
+      onDone();
+      try{read.Wait(1000);}catch(AggregateException){}
+    }
+  }
+  public static bool JpegSize(byte[] b,int n,out int width,out int height){
+    width=height=0;if(n<11||n>b.Length||b[0]!=255||b[1]!=216)return false;
+    for(int p=2;p<n-3;){
+      if(b[p++]!=255)return false;
+      while(p<n&&b[p]==255)p++;
+      if(p+2>=n)return false;
+      int marker=b[p++];if(marker==0xda||marker==0xd9)return false;
+      int len=(b[p]<<8)|b[p+1];if(len<2||p+len>n)return false;
+      if(marker==0xc0){
+        if(len<11||b[p+2]!=8)return false;
+        height=(b[p+3]<<8)|b[p+4];width=(b[p+5]<<8)|b[p+6];
+        return width>=1&&height>=1&&width<=1600&&height<=900&&(b[p+7]==1||b[p+7]==3);
+      }
+      p+=len;
+    }
+    return false;
+  }
+  public static BitmapSource Decode(byte[] frame,int n){
+    int w,h;if(!JpegSize(frame,n,out w,out h))throw new IOException("Некорректный видеокадр.");
+    var image=new BitmapImage();
+    using(var m=new MemoryStream(frame,0,n,false)){
+      image.BeginInit();image.StreamSource=m;image.CacheOption=BitmapCacheOption.OnLoad;image.EndInit();
+    }
+    if(image.PixelWidth!=w||image.PixelHeight!=h)throw new IOException("Некорректный размер видеокадра.");
+    image.Freeze();return image;
+  }
+  public static byte[] Synthetic(){
+    using(var b=new Bitmap(320,180))using(var g=Graphics.FromImage(b))using(var m=new MemoryStream()){
+      g.Clear(Color.Navy);g.FillRectangle(Brushes.DeepSkyBlue,18,18,284,144);b.Save(m,ImageFormat.Jpeg);return m.ToArray();
+    }
+  }
+}
+sealed class Outbox {
+  readonly object gate=new object();readonly Queue<byte[]> commands=new Queue<byte[]>();
+  byte[] move;
+  public void Add(byte[] b){
+    lock(gate){
+      if(b[0]==1){move=b;return;}
+      if(b[0]==9||commands.Count>=96){commands.Clear();move=null;commands.Enqueue(RemoteIo.Command(9));return;}
+      commands.Enqueue(b);
+    }
+  }
+  public void WriteLoop(SslStream s,CancellationToken stop){
+    var last=Stopwatch.StartNew();
+    while(!stop.IsCancellationRequested){
+      byte[] b=null;
+      lock(gate){
+        if(commands.Count>0)b=commands.Dequeue();
+        else if(move!=null){b=move;move=null;}
+      }
+      if(b!=null){Wire.Write(s,Wire.Input,b,b.Length);last.Restart();}
+      else if(last.ElapsedMilliseconds>=1700){Wire.Write(s,Wire.Pulse,null,0);last.Restart();}
+      if(b==null||b[0]==1)stop.WaitHandle.WaitOne(b==null?20:28);
+    }
+  }
+}
+}

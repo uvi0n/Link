@@ -1,0 +1,358 @@
+﻿
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("Linc")]
+[assembly: AssemblyProduct("Linc")]
+[assembly: AssemblyVersion("0.1.0.0")]
+
+namespace LincApp {
+static class App {
+  [STAThread] static int Main(string[] args){
+    if(args.Length==2&&args[0]=="--self-test"){
+      try{Tests.Run();var test=new Dashboard();test.Measure(new Size(920,660));test.Arrange(new Rect(0,0,920,660));test.UpdateLayout();test.Close();File.WriteAllText(args[1],"PASS: secure pairing, rejected false pins/tokens, no frame before approval, view-only blocks input, synthetic JPEG, UI layout.");return 0;}
+      catch(Exception e){File.WriteAllText(args[1],e.ToString());return 2;}
+    }
+    using(var mutex=new Mutex(true,@"Local\Linc.App.v1",out first)){
+      if(!first){MessageBox.Show("Linc уже открыт.","Linc");return 0;}
+      var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
+      return app.Run(new Dashboard());
+    }
+  }
+  static bool first;
+}
+sealed class Dashboard:Window {
+  [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h,int id,uint mods,uint key);
+  [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h,int id);
+  const int HotId=8755;
+  static Brush ColorAt(string s){return (Brush)new BrushConverter().ConvertFromString(s);}
+  readonly Brush ink=ColorAt("#ECF4FF"), dim=ColorAt("#9CAEC8"), muted=ColorAt("#182336"), teal=ColorAt("#99E9DE"), red=ColorAt("#FFB7B7");
+  readonly Grid shell=new Grid();
+  readonly ScrollViewer hostScroll;
+  readonly TextBlock status, inviteLabel, viewerStatus, hostMode, hostWarning, hostClock;
+  readonly StackPanel basePage, hostPage, watchPage, approval;
+  readonly TextBox code, invitation;
+  readonly ComboBox network, quality;
+  readonly Button hostGo, guestGo, shareCopy, viewApprove, controlApprove, dismiss;
+  readonly Image preview;
+  Host host; Guest guest; CancellationTokenSource life;
+  Outbox box; TaskCompletionSource<int> decision;
+  BitmapSource lastFrame; int frameScheduled, round;
+  volatile bool closing;
+  bool allowedControl, ownsHotkey, holdingLeft,holdingRight, hostLayout, clipboardOwned;
+  string copiedInvite;
+  System.Windows.Threading.DispatcherTimer invitationClock;
+  DateTime expiry;
+  double prevWidth,prevHeight;
+  IntPtr window;
+  WindowStartupLocation initialLocation=WindowStartupLocation.CenterScreen;
+
+  TextBlock Text(string text,double em,Brush brush,bool bold=false){
+    return new TextBlock{Text=text,FontSize=em,Foreground=brush,FontWeight=bold?FontWeights.SemiBold:FontWeights.Normal,
+      TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,5)};
+  }
+  Button Btn(string label,Action click,bool primary=false,bool end=false){
+    var b=new Button{Content=label,Padding=new Thickness(15,9,15,9),Margin=new Thickness(0,6,8,4),MinHeight=36,
+      Background=end?red:primary?teal:ColorAt("#2A3951"),Foreground=primary||end?ColorAt("#102030"):ink,
+      BorderThickness=new Thickness(0),FontWeight=FontWeights.SemiBold,HorizontalContentAlignment=HorizontalAlignment.Center};
+    b.Click+=(s,e)=>click();return b;
+  }
+  Border Card(StackPanel p){return new Border{Child=p,Background=muted,CornerRadius=new CornerRadius(14),Padding=new Thickness(19),Margin=new Thickness(0,5,0,7)};}
+  StackPanel Row(params UIElement[] es){var p=new StackPanel{Orientation=Orientation.Horizontal};foreach(var e in es)p.Children.Add(e);return p;}
+  void Collapse(UIElement v){v.Visibility=Visibility.Collapsed;}
+  void Reveal(UIElement v){v.Visibility=Visibility.Visible;}
+  TextBox Input(string name,bool readOnly=false){
+    var t=new TextBox{IsReadOnly=readOnly,MaxLength=100,MinHeight=35,Margin=new Thickness(0,7,0,5),Padding=new Thickness(9,7,9,7),
+      FontFamily=new FontFamily("Consolas"),Background=ColorAt("#0C1525"),Foreground=ink,CaretBrush=teal,BorderBrush=ColorAt("#35445D")};
+    System.Windows.Automation.AutomationProperties.SetName(t,name);return t;
+  }
+  ComboBox Selection(string name){
+    var c=new ComboBox{Margin=new Thickness(0,4,0,5),MinHeight=29,HorizontalContentAlignment=HorizontalAlignment.Left};
+    System.Windows.Automation.AutomationProperties.SetName(c,name);return c;
+  }
+  public Dashboard(){
+    Title="Linc · Удалённая помощь";Width=920;Height=640;MinWidth=570;MinHeight=185;WindowStartupLocation=initialLocation;
+    Background=ColorAt("#0C1422");FontFamily=new FontFamily("Segoe UI");FontSize=14;UseLayoutRounding=true;
+    Content=shell;
+    basePage=new StackPanel{Margin=new Thickness(28,16,28,18)};
+    shell.Children.Add(new ScrollViewer{Content=basePage,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+    basePage.Children.Add(Text("LINC   /   0.1  ·  WINDOWS",12,teal,true));
+    basePage.Children.Add(Text("Помощь на расстоянии",34,ink,true));
+    basePage.Children.Add(Text("Покажи свой экран или подключись к человеку, который прислал приглашение.",15,dim));
+    var home=new Grid{Margin=new Thickness(0,10,0,7)};
+    home.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+    home.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(14)});
+    home.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+    var share=new StackPanel();
+    share.Children.Add(Text("Получить помощь",21,ink,true));
+    share.Children.Add(Text("Создай одноразовый код и отправь его только тому, кому доверяешь.",14,dim));
+    share.Children.Add(Text("Частная сеть",12,dim));
+    network=Selection("Сеть для входящего приглашения");share.Children.Add(network);
+    share.Children.Add(Text("Качество основного экрана",12,dim));
+    quality=Selection("Качество экрана");
+    foreach(var item in new[]{"Экономно · до 540p","Баланс · до 720p","Чётко · до 900p"})quality.Items.Add(item);
+    quality.SelectedIndex=1;share.Children.Add(quality);
+    hostGo=Btn("Создать приглашение",async()=>await StartHost(),true);
+    share.Children.Add(hostGo);
+    var connect=new StackPanel();
+    connect.Children.Add(Text("Помочь другому",21,ink,true));
+    connect.Children.Add(Text("Вставь код, который показывает Linc на другом ПК. Дождись подтверждения.",14,dim));
+    connect.Children.Add(Text("Приглашение",12,dim));
+    code=Input("Вставить приглашение");connect.Children.Add(code);
+    guestGo=Btn("Подключиться",async()=>await StartGuest(),true);connect.Children.Add(guestGo);
+    code.KeyDown+=(s,e)=>{if(e.Key==Key.Enter&&guestGo.IsEnabled){e.Handled=true;guestGo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}};
+    var shareCard=Card(share);var guestCard=Card(connect);
+    Grid.SetColumn(shareCard,0);Grid.SetColumn(guestCard,2);
+    home.Children.Add(shareCard);home.Children.Add(guestCard);basePage.Children.Add(home);
+    status=Text("Входящие подключения выключены",14,teal,true);basePage.Children.Add(status);
+    basePage.Children.Add(Text("Одна локальная сеть или уже настроенная частная VPN. Нет облачного ретранслятора, фонового доступа, передачи файлов или буфера обмена.",13,dim));
+    basePage.Children.Add(Btn("Обновить список сетей",RefreshAddresses));
+    hostPage=new StackPanel{Margin=new Thickness(24,12,24,10)};Collapse(hostPage);
+    hostScroll=new ScrollViewer{Content=hostPage,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Visibility=Visibility.Collapsed};
+    shell.Children.Add(hostScroll);
+    hostMode=Text("Показ экрана · Linc",20,ink,true);hostPage.Children.Add(hostMode);
+    hostWarning=Text("Никто не видит экран, пока ты не подтвердишь запрос.",13,dim);hostPage.Children.Add(hostWarning);
+    hostClock=Text("",12,dim);hostPage.Children.Add(hostClock);
+    inviteLabel=Text("Одноразовое приглашение",13,teal,true);hostPage.Children.Add(inviteLabel);
+    invitation=Input("Одноразовый код Linc",true);hostPage.Children.Add(invitation);
+    shareCopy=Btn("Копировать код",CopyInvite,true);
+    hostPage.Children.Add(Row(shareCopy,Btn("Отключить",()=>Reset("Сеанс завершён."),false,true)));
+    approval=new StackPanel{Margin=new Thickness(0,8,0,0)};Collapse(approval);
+    approval.Children.Add(Text("Что разрешить этому человеку?",17,ink,true));
+    viewApprove=Btn("Только просмотр",()=>Grant(1),true);
+    controlApprove=Btn("Мышь и клавиатура",()=>Grant(2));
+    dismiss=Btn("Отклонить",()=>Grant(0));
+    approval.Children.Add(Row(viewApprove,controlApprove,dismiss));hostPage.Children.Add(approval);
+    watchPage=new StackPanel{Margin=new Thickness(18,10,18,8)};Collapse(watchPage);shell.Children.Add(watchPage);
+    viewerStatus=Text("Подключение",17,ink,true);
+    watchPage.Children.Add(Row(viewerStatus,Btn("Отключиться",()=>Reset("Сеанс завершён."),false,true)));
+    preview=new Image{Stretch=Stretch.Uniform,StretchDirection=StretchDirection.Both,Focusable=true,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Top,SnapsToDevicePixels=true};
+    var backing=new Border{Child=preview,Background=Brushes.Black,CornerRadius=new CornerRadius(8),Padding=new Thickness(3)};
+    watchPage.Children.Add(backing);
+    SizeChanged+=(s,e)=>preview.Height=Math.Max(65,ActualHeight-112);
+    preview.MouseMove+=(s,e)=>PointEvent(1,e.GetPosition(preview));
+    preview.MouseDown+=(s,e)=>{
+      if(e.ChangedButton!=MouseButton.Left&&e.ChangedButton!=MouseButton.Right)return;
+      if(PointEvent(e.ChangedButton==MouseButton.Left?(byte)2:(byte)4,e.GetPosition(preview))){
+        if(e.ChangedButton==MouseButton.Left)holdingLeft=true;else holdingRight=true;
+        preview.Focus();preview.CaptureMouse();e.Handled=true;
+      }
+    };
+    preview.MouseUp+=(s,e)=>{
+      if(e.ChangedButton!=MouseButton.Left&&e.ChangedButton!=MouseButton.Right)return;
+      bool was=e.ChangedButton==MouseButton.Left?holdingLeft:holdingRight;
+      if(!was)return;
+      PointEvent(e.ChangedButton==MouseButton.Left?(byte)3:(byte)5,e.GetPosition(preview),true);e.Handled=true;
+      if(e.ChangedButton==MouseButton.Left)holdingLeft=false;else holdingRight=false;
+      if(!holdingLeft&&!holdingRight)preview.ReleaseMouseCapture();
+    };
+    preview.LostMouseCapture+=(s,e)=>{if(holdingLeft||holdingRight)ReleaseControls();};
+    preview.MouseWheel+=(s,e)=>{if(allowedControl&&box!=null&&FocusManager.GetFocusedElement(this)==preview){box.Add(RemoteIo.Command(6,Math.Max(-480,Math.Min(480,e.Delta))));e.Handled=true;}};
+    preview.PreviewKeyDown+=(s,e)=>KeyEvent(e,false);preview.PreviewKeyUp+=(s,e)=>KeyEvent(e,true);
+    preview.LostKeyboardFocus+=(s,e)=>ReleaseControls();Deactivated+=(s,e)=>ReleaseControls();
+    StateChanged+=(s,e)=>{if(host!=null&&WindowState==WindowState.Minimized)Dispatcher.BeginInvoke(new Action(()=>{if(host!=null)WindowState=WindowState.Normal;}));};
+    SourceInitialized+=(s,e)=>{window=new WindowInteropHelper(this).Handle;HwndSource.FromHwnd(window).AddHook(WinProc);};
+    SystemEvents.SessionSwitch+=OnSession;SystemEvents.DisplaySettingsChanged+=OnDisplays;
+    Closing+=(s,e)=>{closing=true;Reset("");SystemEvents.SessionSwitch-=OnSession;SystemEvents.DisplaySettingsChanged-=OnDisplays;};
+    RefreshAddresses();
+  }
+  void RefreshAddresses(){
+    network.Items.Clear();
+    try{foreach(var ip in Invitation.Local())network.Items.Add(ip);}
+    catch(System.Net.NetworkInformation.NetworkInformationException){}
+    network.SelectedIndex=network.Items.Count>0?0:-1;
+    hostGo.IsEnabled=network.SelectedIndex>=0;
+  }
+  IntPtr WinProc(IntPtr h,int msg,IntPtr wp,IntPtr lp,ref bool handled){
+    if(msg==0x0312&&wp.ToInt32()==HotId){handled=true;Reset("Доступ остановлен локально.");}
+    return IntPtr.Zero;
+  }
+
+  void OnSession(object s,SessionSwitchEventArgs e){
+    if(e.Reason==SessionSwitchReason.SessionLock||e.Reason==SessionSwitchReason.SessionLogoff||e.Reason==SessionSwitchReason.RemoteDisconnect||e.Reason==SessionSwitchReason.ConsoleDisconnect)
+      Ui(()=>{if(host!=null||guest!=null)Reset("Сеанс остановлен: Windows заблокирована или отключена.");});
+  }
+  void OnDisplays(object s,EventArgs e){Ui(()=>{if(host!=null)Reset("Сеанс закрыт: конфигурация экранов изменилась.");});}
+  void Ui(Action x){
+    if(!closing&&!Dispatcher.HasShutdownStarted)Dispatcher.BeginInvoke(new Action(()=>{if(!closing)x();}));
+  }
+  void Show(UIElement page){
+    Collapse(basePage);Collapse(hostPage);Collapse(hostScroll);Collapse(watchPage);Reveal(page);if(page==hostPage)Reveal(hostScroll);
+  }
+  void CopyInvite(){
+    if(host==null||String.IsNullOrEmpty(invitation.Text))return;
+    try{Clipboard.SetText(invitation.Text);copiedInvite=invitation.Text;clipboardOwned=true;shareCopy.Content="Скопировано";}
+    catch(ExternalException){shareCopy.Content="Выдели и скопируй код";}
+  }
+  void ClearInvite(){
+    invitation.Clear();Collapse(invitation);Collapse(inviteLabel);Collapse(shareCopy);
+    if(clipboardOwned){
+      try{if(Clipboard.ContainsText()&&Clipboard.GetText()==copiedInvite)Clipboard.Clear();}catch(ExternalException){}
+      clipboardOwned=false;copiedInvite=null;
+    }
+  }
+  async Task StartHost(){
+    if(life!=null||host!=null||guest!=null)return;
+    var ip=network.SelectedItem as IPAddress;if(ip==null)return;
+    var screen=System.Windows.Forms.Screen.PrimaryScreen;
+    if(screen==null){status.Text="Не найден основной экран.";return;}
+    var bounds=screen.Bounds;int preset=quality.SelectedIndex;
+    status.Text="Создаю приглашение…";hostGo.IsEnabled=false;guestGo.IsEnabled=false;
+    var tokenSource=new CancellationTokenSource();life=tokenSource;int epoch=++round;
+    try{
+      var made=await Task.Run(()=>new Host(ip,TimeSpan.FromMinutes(5)));
+      if(closing||round!=epoch){made.Stop();await Task.Run(()=>made.Run(x=>0,(v,s,t)=>{}));return;}
+      host=made;
+      ownsHotkey=window!=IntPtr.Zero&&RegisterHotKey(window,HotId,0x4003,0x79);
+      Topmost=true;Show(hostPage);
+      hostMode.Text="Жду подключение";
+      hostWarning.Text="Основной экран будет виден только после твоего подтверждения.";
+      invitation.Text=made.Invite.Encode();
+      shareCopy.Content="Копировать код";Reveal(inviteLabel);Reveal(invitation);Reveal(shareCopy);Collapse(approval);
+      expiry=DateTime.UtcNow.AddMinutes(5);
+      hostClock.Text="Код действует 5 минут";
+      invitationClock=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
+      invitationClock.Tick+=(sender,e)=>{
+        var remain=expiry-DateTime.UtcNow;
+        if(remain<=TimeSpan.Zero){Reset("Приглашение истекло.");return;}
+        hostClock.Text="До истечения кода: "+remain.ToString(@"m\:ss");
+      };
+      invitationClock.Start();
+      string summary="Сеанс завершён. Для нового подключения создай другой код.";
+      await Task.Run(()=>made.Run(addr=>AskHost(epoch,addr,tokenSource.Token),(mode,s,t)=>{
+        if(!closing)Dispatcher.Invoke(new Action(()=>{if(!closing&&round==epoch)SetActiveHost(mode);}));
+        if(closing||round!=epoch||t.IsCancellationRequested)return;
+        RemoteIo.Serve(s,bounds,mode,preset,t,made.Stop);
+      }));
+      if(!closing&&round==epoch)Reset(summary);
+    }catch(Exception e){
+      if(!closing&&round==epoch)Reset(host==null?"Не удалось запустить Linc: "+e.Message:"Сеанс завершён: соединение разорвано.");
+    }
+  }
+  int AskHost(int epoch,string address,CancellationToken cancel){
+    var choice=new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+    Ui(()=>{
+      if(round!=epoch||closing){choice.TrySetResult(0);return;}
+      decision=choice;ClearInvite();Collapse(hostClock);
+      if(invitationClock!=null)invitationClock.Stop();
+      hostMode.Text="Запрос на подключение";
+      hostWarning.Text="Устройство "+address+" предъявило код. Подтверди только если ждёшь этого человека.";
+      controlApprove.IsEnabled=ownsHotkey;
+      controlApprove.ToolTip=ownsHotkey?null:"Не удалось зарегистрировать аварийное отключение Ctrl+Alt+F10.";
+      Reveal(approval);
+    });
+    try{if(choice.Task.Wait(42000,cancel))return choice.Task.Result;}catch(OperationCanceledException){}
+    choice.TrySetResult(0);return 0;
+  }
+  void Grant(int mode){
+    if(mode==2&&!ownsHotkey)return;
+    var current=decision;
+    if(current!=null&&current.TrySetResult(mode)){
+      decision=null;Collapse(approval);
+      hostMode.Text=mode==0?"Запрос отклонён":"Устанавливаю соединение…";
+    }
+  }
+  void SetActiveHost(int mode){
+    ClearInvite();Collapse(approval);Reveal(hostClock);
+    hostClock.Text=ownsHotkey?"Аварийное отключение: Ctrl + Alt + F10":"Доступ прекращается при закрытии окна.";
+    hostMode.Text=mode==2?"Экран и управление передаются":"Экран виден · управление выключено";
+    hostWarning.Text="Отключить можно в любой момент. Сеанс не дольше 1 часа.";
+    prevWidth=Width;prevHeight=Height;hostLayout=true;
+    WindowState=WindowState.Normal;Width=570;Height=226;Topmost=true;
+  }
+  async Task StartGuest(){
+    if(life!=null||host!=null||guest!=null)return;
+    Invitation invite;
+    try{invite=Invitation.Parse(code.Text);}
+    catch(FormatException e){status.Text=e.Message;return;}
+    code.Clear();
+    var local=new Guest();guest=local;
+    var tokenSource=new CancellationTokenSource();life=tokenSource;
+    int epoch=++round;Show(watchPage);viewerStatus.Text="Жду подтверждения на другом ПК…";
+    try{
+      var verdict=await Task.Run(()=>local.Connect(invite,tokenSource.Token));
+      if(closing||round!=epoch){local.Dispose();return;}
+      if(verdict==0){Reset("На другом ПК отказали в доступе или код больше не действует.");return;}
+      allowedControl=verdict==2;
+      viewerStatus.Text=allowedControl?"Управление разрешено":"Только просмотр";
+      var outbox=new Outbox();box=outbox;
+      var send=Task.Run(()=>{try{outbox.WriteLoop(local.Stream,tokenSource.Token);}catch(IOException){local.Dispose();}catch(ObjectDisposedException){}catch(System.Net.Sockets.SocketException){local.Dispose();}});
+      try{
+        await Task.Run(()=>{
+          var h=new byte[5];var data=new byte[Wire.MaxFrame];int n;
+          while(!tokenSource.IsCancellationRequested){
+            byte type=Wire.Read(local.Stream,h,data,(t,k)=>(t==Wire.Frame&&k>=11)||(t==Wire.Pulse&&k==0),out n);
+            if(type==Wire.Frame)Present(epoch,RemoteIo.Decode(data,n));
+          }
+        });
+      }finally{local.Dispose();tokenSource.Cancel();}
+      if(!closing&&round==epoch)Reset("Сеанс завершён.");
+    }catch(System.Security.Authentication.AuthenticationException){
+      if(!closing&&round==epoch)Reset("Не совпала подпись принимающего ПК. Запроси новое приглашение.");
+    }catch(TimeoutException){
+      if(!closing&&round==epoch)Reset("ПК не ответил. Проверь локальную сеть и свежесть приглашения.");
+    }catch(Exception){
+      if(!closing&&round==epoch)Reset("Соединение закрыто или недоступно. Проверь сеть и запроси новый код.");
+    }
+  }
+  void Present(int epoch,BitmapSource result){
+    if(Volatile.Read(ref round)!=epoch)return;
+    Interlocked.Exchange(ref lastFrame,result);
+    if(Interlocked.Exchange(ref frameScheduled,1)==0){
+      Ui(()=>{
+        Interlocked.Exchange(ref frameScheduled,0);
+        if(round==epoch){var latest=Interlocked.Exchange(ref lastFrame,null);if(latest!=null)preview.Source=latest;}
+      });
+    }
+  }
+  bool PointEvent(byte cmd,Point pt,bool clamp=false){
+    var src=preview.Source as BitmapSource;
+    if(box==null||!allowedControl||src==null||preview.ActualWidth<=0||preview.ActualHeight<=0)return false;
+    double factor=Math.Min(preview.ActualWidth/src.PixelWidth,preview.ActualHeight/src.PixelHeight);
+    double sw=src.PixelWidth*factor,sh=src.PixelHeight*factor;
+    double x=(pt.X-(preview.ActualWidth-sw)*0.5)/sw,y=(pt.Y-(preview.ActualHeight-sh)*0.5)/sh;
+    if(!clamp&&(x<0||x>1||y<0||y>1))return false;
+    int a=(int)(Math.Max(0,Math.Min(1,x))*65535),b=(int)(Math.Max(0,Math.Min(1,y))*65535);
+    box.Add(RemoteIo.Command(cmd,a,b));return true;
+  }
+  void KeyEvent(KeyEventArgs e,bool up){
+    if(!allowedControl||box==null)return;
+    int key=KeyInterop.VirtualKeyFromKey(e.Key==Key.System?e.SystemKey:e.Key);
+    if(!RemoteIo.KeyAllowed(key))return;
+    box.Add(RemoteIo.Command(up?(byte)8:(byte)7,key));e.Handled=true;
+  }
+  void ReleaseControls(){
+    holdingLeft=holdingRight=false;
+    if(allowedControl&&box!=null)box.Add(RemoteIo.Command(9));
+    if(preview.IsMouseCaptured)preview.ReleaseMouseCapture();
+  }
+  void Reset(string note){
+    round++;
+    if(invitationClock!=null){invitationClock.Stop();invitationClock=null;}
+    if(decision!=null){decision.TrySetResult(0);decision=null;}
+    ReleaseControls();
+    if(life!=null){life.Cancel();life=null;}
+    if(host!=null){host.Stop();host=null;}
+    if(guest!=null){guest.Dispose();guest=null;}
+    if(ownsHotkey){UnregisterHotKey(window,HotId);ownsHotkey=false;}
+    box=null;allowedControl=false;Interlocked.Exchange(ref lastFrame,null);preview.Source=null;
+    ClearInvite();Collapse(approval);Reveal(hostClock);Topmost=false;
+    if(hostLayout){Width=prevWidth;Height=prevHeight;hostLayout=false;}
+    Show(basePage);status.Text=note;hostGo.IsEnabled=network.SelectedIndex>=0;guestGo.IsEnabled=true;
+  }
+}
+}
