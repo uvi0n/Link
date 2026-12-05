@@ -18,11 +18,15 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Linc")]
 [assembly: AssemblyProduct("Linc")]
-[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.1.1.0")]
 
 namespace LincApp {
 static class App {
   [STAThread] static int Main(string[] args){
+    if(args.Length==2&&args[0]=="--ui-preview"){
+      try{var item=new Dashboard();item.RenderPreviews(args[1]);item.Close();return 0;}
+      catch(Exception e){File.WriteAllText(Path.Combine(args[1],"ui-preview-error.txt"),e.ToString());return 2;}
+    }
     if(args.Length==2&&args[0]=="--self-test"){
       try{Tests.Run();var test=new Dashboard();test.Measure(new Size(920,660));test.Arrange(new Rect(0,0,920,660));test.UpdateLayout();test.Close();File.WriteAllText(args[1],"PASS: secure pairing, rejected false pins/tokens, no frame before approval, view-only blocks input, synthetic JPEG, UI layout.");return 0;}
       catch(Exception e){File.WriteAllText(args[1],e.ToString());return 2;}
@@ -39,6 +43,8 @@ sealed class Dashboard:Window {
   [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h,int id,uint mods,uint key);
   [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h,int id);
   const int HotId=8755;
+  string stopShortcut;
+  internal static string ChooseStopShortcut(Func<uint,bool> bind){return bind(0x4002)?"Ctrl+F10":bind(0x4003)?"Ctrl+Alt+F10":null;}
   static Brush ColorAt(string s){return (Brush)new BrushConverter().ConvertFromString(s);}
   readonly Brush ink=ColorAt("#ECF4FF"), dim=ColorAt("#9CAEC8"), muted=ColorAt("#182336"), teal=ColorAt("#99E9DE"), red=ColorAt("#FFB7B7");
   readonly Grid shell=new Grid();
@@ -61,36 +67,102 @@ sealed class Dashboard:Window {
   IntPtr window;
   WindowStartupLocation initialLocation=WindowStartupLocation.CenterScreen;
 
+  readonly string[] paletteKeys={"LincWindow","LincCard","LincInputBg","LincButtonBg","LincBorder","LincText","LincDim","LincAccent","LincOnAccent","LincStop","LincSelected","LincHover"};
+  readonly string[][] palettes={
+    new[]{"#0D111B","#161D2B","#0F1521","#232E42","#35415A","#EFF4FF","#A6B3CD","#A4DBFF","#112135","#FFB9C1","#344E6C","#28FFFFFF"},
+    new[]{"#0B172C","#132742","#102039","#203D63","#36597F","#EEF6FF","#A5C0DE","#87DAFF","#11233B","#FFB9C1","#2C5276","#28FFFFFF"},
+    new[]{"#111312","#1A2320","#111A17","#263831","#436052","#F0F6F2","#ACBEB5","#97E5CB","#122822","#FFB9C1","#345749","#26FFFFFF"}
+  };
+  static readonly string themeFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Linc","theme.txt");
+  void Palette(int mode){
+    for(int i=0;i<paletteKeys.Length;i++){
+      Brush b=ColorAt(palettes[mode][i]);b.Freeze();Resources[paletteKeys[i]]=b;
+    }
+  }
+  static int PreferredTheme(){
+    try{
+      var file=new FileInfo(themeFile);
+      if(file.Exists&&file.Length<8){int mode;if(Int32.TryParse(File.ReadAllText(themeFile),out mode)&&mode>=0&&mode<3)return mode;}
+    }catch(IOException){}catch(UnauthorizedAccessException){}
+    return 0;
+  }
+  static void StoreTheme(int mode){
+    try{Directory.CreateDirectory(Path.GetDirectoryName(themeFile));File.WriteAllText(themeFile,mode.ToString(System.Globalization.CultureInfo.InvariantCulture));}
+    catch(IOException){}catch(UnauthorizedAccessException){}
+  }
+  void SetupAppearance(){
+    using(var file=Assembly.GetExecutingAssembly().GetManifestResourceStream("Linc.Themes.xaml"))
+      Resources.MergedDictionaries.Add((ResourceDictionary)System.Windows.Markup.XamlReader.Load(file));
+    Palette(PreferredTheme());
+    SetResourceReference(BackgroundProperty,"LincWindow");shell.SetResourceReference(Panel.BackgroundProperty,"LincWindow");
+  }
+  public void RenderPreviews(string dir){
+    Directory.CreateDirectory(dir);
+    network.Items.Clear();
+    network.Items.Add(IPAddress.Parse("192.168.10.24"));network.SelectedIndex=0;
+    hostGo.IsEnabled=true;
+    for(int j=0;j<3;j++){
+      Palette(j);
+      shell.Measure(new Size(920,640));
+      shell.Arrange(new Rect(0,0,920,640));shell.UpdateLayout();
+      network.ApplyTemplate();quality.ApplyTemplate();hostGo.ApplyTemplate();guestGo.ApplyTemplate();
+      if(network.Template.FindName("Field",network)==null||quality.Template.FindName("PART_Popup",quality)==null||
+         hostGo.Template.FindName("Surface",hostGo)==null||guestGo.Template.FindName("Outline",guestGo)==null)
+        throw new IOException("Styled WPF template missing.");
+      var canvas=new RenderTargetBitmap(920,640,96,96,PixelFormats.Pbgra32);
+      canvas.Render(shell);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(canvas));
+      using(var stream=File.Create(Path.Combine(dir,"theme-"+j+".png")))encoder.Save(stream);
+    }
+    Palette(0);
+    Show(hostPage);hostMode.Text="Запрос на подключение"; hostWarning.Text="Проверь, что это тот человек, которого ты ждёшь.";Reveal(approval);
+    shell.Measure(new Size(920,640));shell.Arrange(new Rect(0,0,920,640));shell.UpdateLayout();
+    controlApprove.ApplyTemplate();dismiss.ApplyTemplate();
+    if(controlApprove.Template.FindName("Surface",controlApprove)==null||dismiss.Template.FindName("Outline",dismiss)==null)
+      throw new IOException("Approval buttons not styled.");
+    var confirm=new RenderTargetBitmap(920,640,96,96,PixelFormats.Pbgra32);confirm.Render(shell);
+    var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(confirm));
+    using(var stream=File.Create(Path.Combine(dir,"approval.png")))png.Save(stream);
+  }
   TextBlock Text(string text,double em,Brush brush,bool bold=false){
-    return new TextBlock{Text=text,FontSize=em,Foreground=brush,FontWeight=bold?FontWeights.SemiBold:FontWeights.Normal,
+    var t=new TextBlock{Text=text,FontSize=em,FontWeight=bold?FontWeights.SemiBold:FontWeights.Normal,
       TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,5)};
+    t.SetResourceReference(TextBlock.ForegroundProperty,brush==dim?"LincDim":brush==teal?"LincAccent":"LincText");
+    return t;
   }
   Button Btn(string label,Action click,bool primary=false,bool end=false){
     var b=new Button{Content=label,Padding=new Thickness(15,9,15,9),Margin=new Thickness(0,6,8,4),MinHeight=36,
-      Background=end?red:primary?teal:ColorAt("#2A3951"),Foreground=primary||end?ColorAt("#102030"):ink,
-      BorderThickness=new Thickness(0),FontWeight=FontWeights.SemiBold,HorizontalContentAlignment=HorizontalAlignment.Center};
+      FontWeight=FontWeights.SemiBold,HorizontalContentAlignment=HorizontalAlignment.Center};
+    b.Style=(Style)FindResource(end?"LincDanger":primary?"LincPrimary":"LincButton");
     b.Click+=(s,e)=>click();return b;
   }
-  Border Card(StackPanel p){return new Border{Child=p,Background=muted,CornerRadius=new CornerRadius(14),Padding=new Thickness(19),Margin=new Thickness(0,5,0,7)};}
+  Border Card(StackPanel p){var b=new Border{Child=p,CornerRadius=new CornerRadius(15),Padding=new Thickness(19),Margin=new Thickness(0,5,0,7),BorderThickness=new Thickness(1)};b.SetResourceReference(Border.BackgroundProperty,"LincCard");b.SetResourceReference(Border.BorderBrushProperty,"LincBorder");return b;}
   StackPanel Row(params UIElement[] es){var p=new StackPanel{Orientation=Orientation.Horizontal};foreach(var e in es)p.Children.Add(e);return p;}
   void Collapse(UIElement v){v.Visibility=Visibility.Collapsed;}
   void Reveal(UIElement v){v.Visibility=Visibility.Visible;}
   TextBox Input(string name,bool readOnly=false){
     var t=new TextBox{IsReadOnly=readOnly,MaxLength=100,MinHeight=35,Margin=new Thickness(0,7,0,5),Padding=new Thickness(9,7,9,7),
-      FontFamily=new FontFamily("Consolas"),Background=ColorAt("#0C1525"),Foreground=ink,CaretBrush=teal,BorderBrush=ColorAt("#35445D")};
+      FontFamily=new FontFamily("Consolas")};
+    t.Style=(Style)FindResource("LincInput");
     System.Windows.Automation.AutomationProperties.SetName(t,name);return t;
   }
   ComboBox Selection(string name){
-    var c=new ComboBox{Margin=new Thickness(0,4,0,5),MinHeight=29,HorizontalContentAlignment=HorizontalAlignment.Left};
-    System.Windows.Automation.AutomationProperties.SetName(c,name);return c;
+    var c=new ComboBox{Margin=new Thickness(0,4,0,5),MinHeight=36,HorizontalContentAlignment=HorizontalAlignment.Left};
+    c.Style=(Style)FindResource("LincSelect");System.Windows.Automation.AutomationProperties.SetName(c,name);return c;
   }
   public Dashboard(){
     Title="Linc · Удалённая помощь";Width=920;Height=640;MinWidth=570;MinHeight=185;WindowStartupLocation=initialLocation;
-    Background=ColorAt("#0C1422");FontFamily=new FontFamily("Segoe UI");FontSize=14;UseLayoutRounding=true;
+    SetupAppearance();FontFamily=new FontFamily("Segoe UI");FontSize=14;UseLayoutRounding=true;
     Content=shell;
     basePage=new StackPanel{Margin=new Thickness(28,16,28,18)};
     shell.Children.Add(new ScrollViewer{Content=basePage,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
-    basePage.Children.Add(Text("LINC   /   0.1  ·  WINDOWS",12,teal,true));
+    var mast=new DockPanel{LastChildFill=true};
+    var appearance=Selection("Оформление");appearance.MinWidth=148;appearance.Margin=new Thickness(6,0,0,4);
+    appearance.Items.Add("Графит");appearance.Items.Add("Синий");appearance.Items.Add("Мята");
+    appearance.SelectedIndex=PreferredTheme();
+    appearance.SelectionChanged+=(sender,eventArgs)=>{if(appearance.SelectedIndex>=0){Palette(appearance.SelectedIndex);StoreTheme(appearance.SelectedIndex);}};
+    var choice=Row(Text("Тема",12,dim),appearance);choice.VerticalAlignment=VerticalAlignment.Center;
+    DockPanel.SetDock(choice,Dock.Right);mast.Children.Add(choice);mast.Children.Add(Text("LINC   /   0.1.1  ·  WINDOWS",12,teal,true));
+    basePage.Children.Add(mast);
     basePage.Children.Add(Text("Помощь на расстоянии",34,ink,true));
     basePage.Children.Add(Text("Покажи свой экран или подключись к человеку, который прислал приглашение.",15,dim));
     var home=new Grid{Margin=new Thickness(0,10,0,7)};
@@ -217,7 +289,8 @@ sealed class Dashboard:Window {
       var made=await Task.Run(()=>new Host(ip,TimeSpan.FromMinutes(5)));
       if(closing||round!=epoch){made.Stop();await Task.Run(()=>made.Run(x=>0,(v,s,t)=>{}));return;}
       host=made;
-      ownsHotkey=window!=IntPtr.Zero&&RegisterHotKey(window,HotId,0x4003,0x79);
+      stopShortcut=window==IntPtr.Zero?null:ChooseStopShortcut(mods=>RegisterHotKey(window,HotId,mods,0x79));
+      ownsHotkey=stopShortcut!=null;
       Topmost=true;Show(hostPage);
       hostMode.Text="Жду подключение";
       hostWarning.Text="Основной экран будет виден только после твоего подтверждения.";
@@ -252,7 +325,7 @@ sealed class Dashboard:Window {
       hostMode.Text="Запрос на подключение";
       hostWarning.Text="Устройство "+address+" предъявило код. Подтверди только если ждёшь этого человека.";
       controlApprove.IsEnabled=ownsHotkey;
-      controlApprove.ToolTip=ownsHotkey?null:"Не удалось зарегистрировать аварийное отключение Ctrl+Alt+F10.";
+      controlApprove.ToolTip=ownsHotkey?null:"Ctrl+F10 и Ctrl+Alt+F10 заняты. Для безопасности доступен только просмотр.";
       Reveal(approval);
     });
     try{if(choice.Task.Wait(42000,cancel))return choice.Task.Result;}catch(OperationCanceledException){}
@@ -268,7 +341,7 @@ sealed class Dashboard:Window {
   }
   void SetActiveHost(int mode){
     ClearInvite();Collapse(approval);Reveal(hostClock);
-    hostClock.Text=ownsHotkey?"Аварийное отключение: Ctrl + Alt + F10":"Доступ прекращается при закрытии окна.";
+    hostClock.Text=ownsHotkey?"Быстрое отключение: "+stopShortcut:"Доступ прекращается при закрытии окна.";
     hostMode.Text=mode==2?"Экран и управление передаются":"Экран виден · управление выключено";
     hostWarning.Text="Отключить можно в любой момент. Сеанс не дольше 1 часа.";
     prevWidth=Width;prevHeight=Height;hostLayout=true;
@@ -348,7 +421,7 @@ sealed class Dashboard:Window {
     if(life!=null){life.Cancel();life=null;}
     if(host!=null){host.Stop();host=null;}
     if(guest!=null){guest.Dispose();guest=null;}
-    if(ownsHotkey){UnregisterHotKey(window,HotId);ownsHotkey=false;}
+    if(ownsHotkey){UnregisterHotKey(window,HotId);ownsHotkey=false;}stopShortcut=null;
     box=null;allowedControl=false;Interlocked.Exchange(ref lastFrame,null);preview.Source=null;
     ClearInvite();Collapse(approval);Reveal(hostClock);Topmost=false;
     if(hostLayout){Width=prevWidth;Height=prevHeight;hostLayout=false;}

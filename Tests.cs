@@ -16,6 +16,7 @@ static class Tests {
     return Task.Run(()=>h.Run(approve,session));
   }
   public static void Run(){
+    Require(Dashboard.ChooseStopShortcut(m=>m==0x4002)=="Ctrl+F10"&&Dashboard.ChooseStopShortcut(m=>m==0x4003)=="Ctrl+Alt+F10"&&Dashboard.ChooseStopShortcut(m=>false)==null,"shortcut and conflict handling");
     Require(Invitation.Private(IPAddress.Parse("192.168.8.2"))&&!Invitation.Private(IPAddress.Loopback)&&!Invitation.Private(IPAddress.Parse("8.8.8.8")),"private address checks");
     Require(Invitation.Private(IPAddress.Parse("100.100.1.1"))&&!Invitation.Private(IPAddress.Parse("100.128.1.1")),"overlay range checks");
     var bytes=RemoteIo.Synthetic();var image=RemoteIo.Decode(bytes,bytes.Length);
