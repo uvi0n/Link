@@ -9,3 +9,6 @@
 !/Link.manifest
 !/Build.ps1
 !/Themes.xaml
+!/LinkUpdate.cs
+!/UpdatePanel.cs
+!/Sign-Update.ps1

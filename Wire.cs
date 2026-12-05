@@ -4,7 +4,6 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.Security;
-using System.Net.NetworkInformation;
 using System.Linq;
 using System.Collections.Generic;
 using System.Security.Authentication;
@@ -26,11 +25,6 @@ sealed class Invitation {
       (b[0]==100&&b[1]>=64&&b[1]<=127);
   }
   public static bool Allowed(IPAddress a,bool loopback){return Private(a)||(loopback&&IPAddress.Loopback.Equals(a));}
-  public static IPAddress[] Local(){
-    return NetworkInterface.GetAllNetworkInterfaces().Where(n=>n.OperationalStatus==OperationalStatus.Up)
-      .SelectMany(n=>n.GetIPProperties().UnicastAddresses.Select(x=>x.Address)).Where(Private).Distinct()
-      .OrderBy(a=>a.GetAddressBytes()[0]==100?1:0).ToArray();
-  }
   public string Encode(){
     byte[] b=new byte[62];Buffer.BlockCopy(Address.GetAddressBytes(),0,b,0,4);b[4]=(byte)(Port>>8);b[5]=(byte)Port;
     Buffer.BlockCopy(Pin,0,b,6,32);Buffer.BlockCopy(Secret,0,b,38,NonceLength);

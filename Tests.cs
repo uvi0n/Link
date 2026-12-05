@@ -3,6 +3,8 @@ using System;
 using System.IO;
 using System.Drawing;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Linq;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Threading;
@@ -15,7 +17,21 @@ static class Tests {
   static Task RunHost(Host h,Func<string,int> approve,Action<int,System.Net.Security.SslStream,CancellationToken> session){
     return Task.Run(()=>h.Run(approve,session));
   }
+  static void NetworkChoices(){
+    var wifi=new NetworkChoice(IPAddress.Parse("192.168.10.24"),"Wi-Fi","Intel Wireless",NetworkInterfaceType.Wireless80211,true);
+    var lan=new NetworkChoice(IPAddress.Parse("10.2.0.10"),"LAN","Intel Ethernet",NetworkInterfaceType.GigabitEthernet,false);
+    var vm=new NetworkChoice(IPAddress.Parse("172.18.0.1"),"vEthernet (WSL)","Hyper-V Virtual Ethernet",NetworkInterfaceType.Ethernet,true);
+    var vpn=new NetworkChoice(IPAddress.Parse("100.64.5.12"),"Tail\u202Escale","Wintun",NetworkInterfaceType.Tunnel,true);
+    var other=new NetworkChoice(IPAddress.Parse("8.8.8.8"),"Public","Ethernet",NetworkInterfaceType.Ethernet,true);
+    var duplicate=new NetworkChoice(wifi.Address,"Hyper-V","Virtual",NetworkInterfaceType.Ethernet,false);
+    var choices=NetworkChoice.Order(new[]{vm,vpn,duplicate,other,lan,wifi});
+    Require(choices.Length==4&&choices[0]==wifi&&choices[1]==lan,"network order prefers physical gateway and direct LAN");
+    Require(choices.Contains(vm)&&choices.Contains(vpn)&&NetworkChoice.Selection(choices,vpn.Address)==Array.IndexOf(choices,vpn),"VPN remains available and chosen address survives refresh");
+    Require(NetworkChoice.Selection(choices,other.Address)==0&&NetworkChoice.Selection(new NetworkChoice[0],null)==-1,"network selection fallback");
+    Require(wifi.ToString().Contains("192.168.10.24")&&wifi.ToString().Contains("Wi-Fi")&&vpn.ToString().Contains("Tailscale")&&!vpn.ToString().Contains("\u202E"),"network labels are clear and stripped of control characters");
+  }
   public static void Run(){
+    NetworkChoices();
     Require(Dashboard.ChooseStopShortcut(m=>m==0x4002)=="Ctrl+F10"&&Dashboard.ChooseStopShortcut(m=>m==0x4003)=="Ctrl+Alt+F10"&&Dashboard.ChooseStopShortcut(m=>false)==null,"shortcut and conflict handling");
     Require(Invitation.Private(IPAddress.Parse("192.168.8.2"))&&!Invitation.Private(IPAddress.Loopback)&&!Invitation.Private(IPAddress.Parse("8.8.8.8")),"private address checks");
     Require(Invitation.Private(IPAddress.Parse("100.100.1.2"))&&!Invitation.Private(IPAddress.Parse("100.128.1.1")),"overlay range checks");

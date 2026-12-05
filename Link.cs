@@ -5,6 +5,9 @@ using System.Linq;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Diagnostics;
+using System.Net.Sockets;
+using System.Collections.Generic;
+using System.Net.NetworkInformation;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Reflection;
@@ -18,11 +21,80 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Link")]
 [assembly: AssemblyProduct("Link")]
-[assembly: AssemblyVersion("0.1.2.0")]
+[assembly: AssemblyVersion("0.1.3.0")]
 
 namespace LinkApp {
+sealed class NetworkChoice {
+  static readonly string[] virtualMarkers={"virtual","hyper-v","vethernet","vmware","vbox","wsl",
+    "docker","vpn","tunnel","wintun","wireguard","tailscale","zerotier","hamachi","openvpn",
+    "tap-windows","tap adapter","tun adapter","sing-box","happ tunnel","netbird"};
+  public readonly IPAddress Address;
+  public readonly string Name;
+  readonly NetworkInterfaceType kind;
+  readonly bool gateway, virtualAdapter;
+  public NetworkChoice(IPAddress address,string name,string description,NetworkInterfaceType kind,bool gateway){
+    Address=address;this.kind=kind;this.gateway=gateway;
+    string identity=(name??"")+" "+(description??"");
+    virtualAdapter=kind==NetworkInterfaceType.Ppp||kind==NetworkInterfaceType.Tunnel||
+      virtualMarkers.Any(x=>identity.IndexOf(x,StringComparison.OrdinalIgnoreCase)>=0);
+    Name=new string((name??"").Where(c=>!Char.IsControl(c)&&Char.GetUnicodeCategory(c)!=
+      System.Globalization.UnicodeCategory.Format).Take(48).ToArray()).Trim();
+  }
+  bool IsWifi{get{return kind==NetworkInterfaceType.Wireless80211;}}
+  bool IsEthernet{get{return kind==NetworkInterfaceType.Ethernet||kind==NetworkInterfaceType.GigabitEthernet||
+    kind==NetworkInterfaceType.FastEthernetFx||kind==NetworkInterfaceType.FastEthernetT||
+    kind==NetworkInterfaceType.Ethernet3Megabit;}}
+  int Rank{
+    get{
+      if(virtualAdapter||Address.GetAddressBytes()[0]==100)return 4;
+      if(IsWifi||IsEthernet)return gateway?0:1;
+      return gateway?2:3;
+    }
+  }
+  public override string ToString(){
+    string type=virtualAdapter?"VPN / виртуальная":(IsWifi?"Wi-Fi":IsEthernet?"Ethernet":"Сеть");
+    return Address+"  ·  "+type+(Name.Length==0||Name.Equals(type,StringComparison.OrdinalIgnoreCase)?"":" ("+Name+")");
+  }
+  internal static NetworkChoice[] Order(IEnumerable<NetworkChoice> rows){
+    return rows.Where(x=>Invitation.Private(x.Address))
+      .OrderBy(x=>x.Rank).ThenBy(x=>x.Name,StringComparer.OrdinalIgnoreCase)
+      .ThenBy(x=>x.Address.ToString(),StringComparer.Ordinal)
+      .GroupBy(x=>x.Address).Select(g=>g.First()).ToArray();
+  }
+  internal static NetworkChoice[] Local(){
+    var rows=new List<NetworkChoice>();
+    foreach(var n in NetworkInterface.GetAllNetworkInterfaces()){
+      if(n.OperationalStatus!=OperationalStatus.Up)continue;
+      try{
+        var props=n.GetIPProperties();
+        bool gateway=props.GatewayAddresses.Any(g=>g.Address.AddressFamily==AddressFamily.InterNetwork&&
+          !IPAddress.Any.Equals(g.Address));
+        foreach(var unicast in props.UnicastAddresses){
+          if(Invitation.Private(unicast.Address))rows.Add(new NetworkChoice(unicast.Address,n.Name,
+            n.Description,n.NetworkInterfaceType,gateway));
+        }
+      }catch(NetworkInformationException){}
+    }
+    return Order(rows);
+  }
+  internal static int Selection(NetworkChoice[] choices,IPAddress previous){
+    int index=Array.FindIndex(choices,x=>x.Address.Equals(previous));
+    return index>=0?index:choices.Length>0?0:-1;
+  }
+}
 static class App {
   [STAThread] static int Main(string[] args){
+    var exe=Assembly.GetExecutingAssembly().Location;
+    var root=Path.GetDirectoryName(exe);
+    if((args.Length==2||args.Length==3)&&args[0]=="--apply-link-update"){
+      int parent;
+      return Int32.TryParse(args[1],out parent)&&parent>0 ? LinkUpdate.Apply(exe,parent,args.Length==3&&args[2]=="--test") : 4;
+    }
+    if(args.Length==2&&args[0]=="--update-check-test"){
+      try{File.WriteAllText(args[1],LinkUpdate.Check(root,CancellationToken.None,true));return 0;}
+      catch(Exception e){File.WriteAllText(args[1],e.ToString());return 2;}
+    }
+    if(args.Length==1&&args[0]=="--update-apply-test")return LinkUpdate.StartPending(root,true,false)?0:6;
     if(args.Length==2&&args[0]=="--ui-preview"){
       try{var item=new Dashboard();item.RenderPreviews(args[1]);item.Close();return 0;}
       catch(Exception e){File.WriteAllText(Path.Combine(args[1],"ui-preview-error.txt"),e.ToString());return 2;}
@@ -33,13 +105,14 @@ static class App {
     }
     using(var mutex=new Mutex(true,@"Local\Linc.App.v1",out first)){
       if(!first){MessageBox.Show("Link уже открыт.","Link");return 0;}
+      if(args.Length==0&&LinkUpdate.StartPending(root,false,false))return 0;
       var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
       return app.Run(new Dashboard());
     }
   }
   static bool first;
 }
-sealed class Dashboard:Window {
+sealed partial class Dashboard:Window {
   [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h,int id,uint mods,uint key);
   [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h,int id);
   const int HotId=8755;
@@ -53,6 +126,7 @@ sealed class Dashboard:Window {
   readonly StackPanel basePage, hostPage, watchPage, approval;
   readonly TextBox code, invitation;
   readonly ComboBox network, quality;
+  readonly TextBlock networkHint;
   readonly Button hostGo, guestGo, shareCopy, viewApprove, controlApprove, dismiss;
   readonly Image preview;
   Host host; Guest guest; CancellationTokenSource life;
@@ -99,7 +173,7 @@ sealed class Dashboard:Window {
   public void RenderPreviews(string dir){
     Directory.CreateDirectory(dir);
     network.Items.Clear();
-    network.Items.Add(IPAddress.Parse("192.168.10.24"));network.SelectedIndex=0;
+    network.Items.Add(new NetworkChoice(IPAddress.Parse("192.168.10.24"),"Wi-Fi","",NetworkInterfaceType.Wireless80211,true));network.SelectedIndex=0;
     hostGo.IsEnabled=true;
     for(int j=0;j<3;j++){
       Palette(j);
@@ -161,7 +235,7 @@ sealed class Dashboard:Window {
     appearance.SelectedIndex=PreferredTheme();
     appearance.SelectionChanged+=(sender,eventArgs)=>{if(appearance.SelectedIndex>=0){Palette(appearance.SelectedIndex);StoreTheme(appearance.SelectedIndex);}};
     var choice=Row(Text("Тема",12,dim),appearance);choice.VerticalAlignment=VerticalAlignment.Center;
-    DockPanel.SetDock(choice,Dock.Right);mast.Children.Add(choice);mast.Children.Add(Text("LINK   /   0.1.2  ·  WINDOWS",12,teal,true));
+    DockPanel.SetDock(choice,Dock.Right);mast.Children.Add(choice);mast.Children.Add(Text("LINK   /   0.1.3  ·  WINDOWS",12,teal,true));
     basePage.Children.Add(mast);
     basePage.Children.Add(Text("Помощь на расстоянии",34,ink,true));
     basePage.Children.Add(Text("Покажи свой экран или подключись к человеку, который прислал приглашение.",15,dim));
@@ -174,6 +248,8 @@ sealed class Dashboard:Window {
     share.Children.Add(Text("Создай одноразовый код и отправь его только тому, кому доверяешь.",14,dim));
     share.Children.Add(Text("Частная сеть",12,dim));
     network=Selection("Сеть для входящего приглашения");share.Children.Add(network);
+    network.ToolTip="Выбери Wi-Fi или Ethernet для общей сети, либо адаптер своего VPN.";
+    networkHint=Text("Выбери сеть, которая доступна обоим ПК.",12,dim);share.Children.Add(networkHint);
     share.Children.Add(Text("Качество основного экрана",12,dim));
     quality=Selection("Качество экрана");
     foreach(var item in new[]{"Экономно · до 540p","Баланс · до 720p","Чётко · до 900p"})quality.Items.Add(item);
@@ -239,15 +315,22 @@ sealed class Dashboard:Window {
     StateChanged+=(s,e)=>{if(host!=null&&WindowState==WindowState.Minimized)Dispatcher.BeginInvoke(new Action(()=>{if(host!=null)WindowState=WindowState.Normal;}));};
     SourceInitialized+=(s,e)=>{window=new WindowInteropHelper(this).Handle;HwndSource.FromHwnd(window).AddHook(WinProc);};
     SystemEvents.SessionSwitch+=OnSession;SystemEvents.DisplaySettingsChanged+=OnDisplays;
+    AddUpdates();
     Closing+=(s,e)=>{closing=true;Reset("");SystemEvents.SessionSwitch-=OnSession;SystemEvents.DisplaySettingsChanged-=OnDisplays;};
     RefreshAddresses();
   }
   void RefreshAddresses(){
+    var before=network.SelectedItem as NetworkChoice;
+    NetworkChoice[] choices;
+    try{choices=NetworkChoice.Local();}
+    catch(NetworkInformationException){choices=new NetworkChoice[0];}
     network.Items.Clear();
-    try{foreach(var ip in Invitation.Local())network.Items.Add(ip);}
-    catch(System.Net.NetworkInformation.NetworkInformationException){}
-    network.SelectedIndex=network.Items.Count>0?0:-1;
+    foreach(var choice in choices)network.Items.Add(choice);
+    network.SelectedIndex=NetworkChoice.Selection(choices,before==null?null:before.Address);
+    network.IsEnabled=choices.Length>0;
     hostGo.IsEnabled=network.SelectedIndex>=0;
+    networkHint.Text=choices.Length>0?"Выбери сеть, которая доступна обоим ПК.":
+      "Подключись к Wi-Fi, Ethernet или частному VPN и обнови список.";
   }
   IntPtr WinProc(IntPtr h,int msg,IntPtr wp,IntPtr lp,ref bool handled){
     if(msg==0x0312&&wp.ToInt32()==HotId){handled=true;Reset("Доступ остановлен локально.");}
@@ -279,12 +362,12 @@ sealed class Dashboard:Window {
   }
   async Task StartHost(){
     if(life!=null||host!=null||guest!=null)return;
-    var ip=network.SelectedItem as IPAddress;if(ip==null)return;
+    var choice=network.SelectedItem as NetworkChoice;if(choice==null)return;var ip=choice.Address;
     var screen=System.Windows.Forms.Screen.PrimaryScreen;
     if(screen==null){status.Text="Не найден основной экран.";return;}
     var bounds=screen.Bounds;int preset=quality.SelectedIndex;
     status.Text="Создаю приглашение…";hostGo.IsEnabled=false;guestGo.IsEnabled=false;
-    var tokenSource=new CancellationTokenSource();life=tokenSource;int epoch=++round;
+    PauseUpdateCheck();var tokenSource=new CancellationTokenSource();life=tokenSource;int epoch=++round;
     try{
       var made=await Task.Run(()=>new Host(ip,TimeSpan.FromMinutes(5)));
       if(closing||round!=epoch){made.Stop();await Task.Run(()=>made.Run(x=>0,(v,s,t)=>{}));return;}
@@ -354,7 +437,7 @@ sealed class Dashboard:Window {
     catch(FormatException e){status.Text=e.Message;return;}
     code.Clear();
     var local=new Guest();guest=local;
-    var tokenSource=new CancellationTokenSource();life=tokenSource;
+    PauseUpdateCheck();var tokenSource=new CancellationTokenSource();life=tokenSource;
     int epoch=++round;Show(watchPage);viewerStatus.Text="Жду подтверждения на другом ПК…";
     try{
       var verdict=await Task.Run(()=>local.Connect(invite,tokenSource.Token));
