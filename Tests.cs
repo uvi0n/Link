@@ -8,7 +8,7 @@ using System.Security.Authentication;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace LincApp {
+namespace LinkApp {
 static class Tests {
   static void Require(bool ok,string s){if(!ok)throw new Exception(s);}
   static void Fault(Task t){try{t.Wait(3000);}catch(AggregateException){}}
@@ -18,7 +18,7 @@ static class Tests {
   public static void Run(){
     Require(Dashboard.ChooseStopShortcut(m=>m==0x4002)=="Ctrl+F10"&&Dashboard.ChooseStopShortcut(m=>m==0x4003)=="Ctrl+Alt+F10"&&Dashboard.ChooseStopShortcut(m=>false)==null,"shortcut and conflict handling");
     Require(Invitation.Private(IPAddress.Parse("192.168.8.2"))&&!Invitation.Private(IPAddress.Loopback)&&!Invitation.Private(IPAddress.Parse("8.8.8.8")),"private address checks");
-    Require(Invitation.Private(IPAddress.Parse("100.100.1.1"))&&!Invitation.Private(IPAddress.Parse("100.128.1.1")),"overlay range checks");
+    Require(Invitation.Private(IPAddress.Parse("100.100.1.2"))&&!Invitation.Private(IPAddress.Parse("100.128.1.1")),"overlay range checks");
     var bytes=RemoteIo.Synthetic();var image=RemoteIo.Decode(bytes,bytes.Length);
     Require(image.PixelWidth==320&&image.PixelHeight==180,"JPEG frame dimensions");
     Require(!RemoteIo.JpegSize(new byte[]{1,2},2,out intW,out intH),"invalid JPEG");

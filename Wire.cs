@@ -15,7 +15,7 @@ using System.Threading.Tasks;
 using System.Text;
 using System.Diagnostics;
 
-namespace LincApp {
+namespace LinkApp {
 sealed class Invitation {
   public const int NonceLength=24;
   public IPAddress Address; public int Port; public byte[] Pin,Secret;
@@ -44,7 +44,7 @@ sealed class Invitation {
     byte[] r=Convert.FromBase64String(code.Replace('-','+').Replace('_','/')+"=");
     if(r.Length!=62)throw new FormatException("Неверный размер приглашения.");
     var addr=new IPAddress(r.Take(4).ToArray());int port=(r[4]<<8)|r[5];
-    if(!Allowed(addr,test)||port<1024)throw new FormatException("Linc принимает только адреса частной сети.");
+    if(!Allowed(addr,test)||port<1024)throw new FormatException("Link принимает только адреса частной сети.");
     var i=new Invitation{Address=addr,Port=port,Pin=r.Skip(6).Take(32).ToArray(),Secret=r.Skip(38).ToArray()};
     if(i.Encode()!=s)throw new FormatException("Неверная кодировка приглашения.");
     return i;
@@ -61,7 +61,7 @@ static class Wire {
   public const int MaxFrame=750000;
   public static X509Certificate2 NewCert(){
     using(var rsa=RSA.Create(2048)){
-      var req=new CertificateRequest("CN=Linc session",rsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+      var req=new CertificateRequest("CN=Link session",rsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
       req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false,false,0,true));
       req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature|X509KeyUsageFlags.KeyEncipherment,true));
       var usages=new OidCollection();usages.Add(new Oid("1.3.6.1.5.5.7.3.1"));

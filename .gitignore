@@ -1,11 +1,11 @@
 /*
 !/.gitignore
 !/README.md
-!/Linc.cs
+!/Link.cs
 !/Wire.cs
 !/RemoteIo.cs
 !/Tests.cs
-!/Linc.ico
-!/Linc.manifest
+!/Link.ico
+!/Link.manifest
 !/Build.ps1
 !/Themes.xaml

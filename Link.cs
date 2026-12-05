@@ -16,11 +16,11 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("Linc")]
-[assembly: AssemblyProduct("Linc")]
-[assembly: AssemblyVersion("0.1.1.0")]
+[assembly: AssemblyTitle("Link")]
+[assembly: AssemblyProduct("Link")]
+[assembly: AssemblyVersion("0.1.2.0")]
 
-namespace LincApp {
+namespace LinkApp {
 static class App {
   [STAThread] static int Main(string[] args){
     if(args.Length==2&&args[0]=="--ui-preview"){
@@ -32,7 +32,7 @@ static class App {
       catch(Exception e){File.WriteAllText(args[1],e.ToString());return 2;}
     }
     using(var mutex=new Mutex(true,@"Local\Linc.App.v1",out first)){
-      if(!first){MessageBox.Show("Linc уже открыт.","Linc");return 0;}
+      if(!first){MessageBox.Show("Link уже открыт.","Link");return 0;}
       var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
       return app.Run(new Dashboard());
     }
@@ -67,7 +67,7 @@ sealed class Dashboard:Window {
   IntPtr window;
   WindowStartupLocation initialLocation=WindowStartupLocation.CenterScreen;
 
-  readonly string[] paletteKeys={"LincWindow","LincCard","LincInputBg","LincButtonBg","LincBorder","LincText","LincDim","LincAccent","LincOnAccent","LincStop","LincSelected","LincHover"};
+  readonly string[] paletteKeys={"LinkWindow","LinkCard","LinkInputBg","LinkButtonBg","LinkBorder","LinkText","LinkDim","LinkAccent","LinkOnAccent","LinkStop","LinkSelected","LinkHover"};
   readonly string[][] palettes={
     new[]{"#0D111B","#161D2B","#0F1521","#232E42","#35415A","#EFF4FF","#A6B3CD","#A4DBFF","#112135","#FFB9C1","#344E6C","#28FFFFFF"},
     new[]{"#0B172C","#132742","#102039","#203D63","#36597F","#EEF6FF","#A5C0DE","#87DAFF","#11233B","#FFB9C1","#2C5276","#28FFFFFF"},
@@ -91,10 +91,10 @@ sealed class Dashboard:Window {
     catch(IOException){}catch(UnauthorizedAccessException){}
   }
   void SetupAppearance(){
-    using(var file=Assembly.GetExecutingAssembly().GetManifestResourceStream("Linc.Themes.xaml"))
+    using(var file=Assembly.GetExecutingAssembly().GetManifestResourceStream("Link.Themes.xaml"))
       Resources.MergedDictionaries.Add((ResourceDictionary)System.Windows.Markup.XamlReader.Load(file));
     Palette(PreferredTheme());
-    SetResourceReference(BackgroundProperty,"LincWindow");shell.SetResourceReference(Panel.BackgroundProperty,"LincWindow");
+    SetResourceReference(BackgroundProperty,"LinkWindow");shell.SetResourceReference(Panel.BackgroundProperty,"LinkWindow");
   }
   public void RenderPreviews(string dir){
     Directory.CreateDirectory(dir);
@@ -126,31 +126,31 @@ sealed class Dashboard:Window {
   TextBlock Text(string text,double em,Brush brush,bool bold=false){
     var t=new TextBlock{Text=text,FontSize=em,FontWeight=bold?FontWeights.SemiBold:FontWeights.Normal,
       TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,5)};
-    t.SetResourceReference(TextBlock.ForegroundProperty,brush==dim?"LincDim":brush==teal?"LincAccent":"LincText");
+    t.SetResourceReference(TextBlock.ForegroundProperty,brush==dim?"LinkDim":brush==teal?"LinkAccent":"LinkText");
     return t;
   }
   Button Btn(string label,Action click,bool primary=false,bool end=false){
     var b=new Button{Content=label,Padding=new Thickness(15,9,15,9),Margin=new Thickness(0,6,8,4),MinHeight=36,
       FontWeight=FontWeights.SemiBold,HorizontalContentAlignment=HorizontalAlignment.Center};
-    b.Style=(Style)FindResource(end?"LincDanger":primary?"LincPrimary":"LincButton");
+    b.Style=(Style)FindResource(end?"LinkDanger":primary?"LinkPrimary":"LinkButton");
     b.Click+=(s,e)=>click();return b;
   }
-  Border Card(StackPanel p){var b=new Border{Child=p,CornerRadius=new CornerRadius(15),Padding=new Thickness(19),Margin=new Thickness(0,5,0,7),BorderThickness=new Thickness(1)};b.SetResourceReference(Border.BackgroundProperty,"LincCard");b.SetResourceReference(Border.BorderBrushProperty,"LincBorder");return b;}
+  Border Card(StackPanel p){var b=new Border{Child=p,CornerRadius=new CornerRadius(15),Padding=new Thickness(19),Margin=new Thickness(0,5,0,7),BorderThickness=new Thickness(1)};b.SetResourceReference(Border.BackgroundProperty,"LinkCard");b.SetResourceReference(Border.BorderBrushProperty,"LinkBorder");return b;}
   StackPanel Row(params UIElement[] es){var p=new StackPanel{Orientation=Orientation.Horizontal};foreach(var e in es)p.Children.Add(e);return p;}
   void Collapse(UIElement v){v.Visibility=Visibility.Collapsed;}
   void Reveal(UIElement v){v.Visibility=Visibility.Visible;}
   TextBox Input(string name,bool readOnly=false){
     var t=new TextBox{IsReadOnly=readOnly,MaxLength=100,MinHeight=35,Margin=new Thickness(0,7,0,5),Padding=new Thickness(9,7,9,7),
       FontFamily=new FontFamily("Consolas")};
-    t.Style=(Style)FindResource("LincInput");
+    t.Style=(Style)FindResource("LinkInput");
     System.Windows.Automation.AutomationProperties.SetName(t,name);return t;
   }
   ComboBox Selection(string name){
     var c=new ComboBox{Margin=new Thickness(0,4,0,5),MinHeight=36,HorizontalContentAlignment=HorizontalAlignment.Left};
-    c.Style=(Style)FindResource("LincSelect");System.Windows.Automation.AutomationProperties.SetName(c,name);return c;
+    c.Style=(Style)FindResource("LinkSelect");System.Windows.Automation.AutomationProperties.SetName(c,name);return c;
   }
   public Dashboard(){
-    Title="Linc · Удалённая помощь";Width=920;Height=640;MinWidth=570;MinHeight=185;WindowStartupLocation=initialLocation;
+    Title="Link · Удалённая помощь";Width=920;Height=640;MinWidth=570;MinHeight=185;WindowStartupLocation=initialLocation;
     SetupAppearance();FontFamily=new FontFamily("Segoe UI");FontSize=14;UseLayoutRounding=true;
     Content=shell;
     basePage=new StackPanel{Margin=new Thickness(28,16,28,18)};
@@ -161,7 +161,7 @@ sealed class Dashboard:Window {
     appearance.SelectedIndex=PreferredTheme();
     appearance.SelectionChanged+=(sender,eventArgs)=>{if(appearance.SelectedIndex>=0){Palette(appearance.SelectedIndex);StoreTheme(appearance.SelectedIndex);}};
     var choice=Row(Text("Тема",12,dim),appearance);choice.VerticalAlignment=VerticalAlignment.Center;
-    DockPanel.SetDock(choice,Dock.Right);mast.Children.Add(choice);mast.Children.Add(Text("LINC   /   0.1.1  ·  WINDOWS",12,teal,true));
+    DockPanel.SetDock(choice,Dock.Right);mast.Children.Add(choice);mast.Children.Add(Text("LINK   /   0.1.2  ·  WINDOWS",12,teal,true));
     basePage.Children.Add(mast);
     basePage.Children.Add(Text("Помощь на расстоянии",34,ink,true));
     basePage.Children.Add(Text("Покажи свой экран или подключись к человеку, который прислал приглашение.",15,dim));
@@ -182,7 +182,7 @@ sealed class Dashboard:Window {
     share.Children.Add(hostGo);
     var connect=new StackPanel();
     connect.Children.Add(Text("Помочь другому",21,ink,true));
-    connect.Children.Add(Text("Вставь код, который показывает Linc на другом ПК. Дождись подтверждения.",14,dim));
+    connect.Children.Add(Text("Вставь код, который показывает Link на другом ПК. Дождись подтверждения.",14,dim));
     connect.Children.Add(Text("Приглашение",12,dim));
     code=Input("Вставить приглашение");connect.Children.Add(code);
     guestGo=Btn("Подключиться",async()=>await StartGuest(),true);connect.Children.Add(guestGo);
@@ -196,11 +196,11 @@ sealed class Dashboard:Window {
     hostPage=new StackPanel{Margin=new Thickness(24,12,24,10)};Collapse(hostPage);
     hostScroll=new ScrollViewer{Content=hostPage,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Visibility=Visibility.Collapsed};
     shell.Children.Add(hostScroll);
-    hostMode=Text("Показ экрана · Linc",20,ink,true);hostPage.Children.Add(hostMode);
+    hostMode=Text("Показ экрана · Link",20,ink,true);hostPage.Children.Add(hostMode);
     hostWarning=Text("Никто не видит экран, пока ты не подтвердишь запрос.",13,dim);hostPage.Children.Add(hostWarning);
     hostClock=Text("",12,dim);hostPage.Children.Add(hostClock);
     inviteLabel=Text("Одноразовое приглашение",13,teal,true);hostPage.Children.Add(inviteLabel);
-    invitation=Input("Одноразовый код Linc",true);hostPage.Children.Add(invitation);
+    invitation=Input("Одноразовый код Link",true);hostPage.Children.Add(invitation);
     shareCopy=Btn("Копировать код",CopyInvite,true);
     hostPage.Children.Add(Row(shareCopy,Btn("Отключить",()=>Reset("Сеанс завершён."),false,true)));
     approval=new StackPanel{Margin=new Thickness(0,8,0,0)};Collapse(approval);
@@ -313,7 +313,7 @@ sealed class Dashboard:Window {
       }));
       if(!closing&&round==epoch)Reset(summary);
     }catch(Exception e){
-      if(!closing&&round==epoch)Reset(host==null?"Не удалось запустить Linc: "+e.Message:"Сеанс завершён: соединение разорвано.");
+      if(!closing&&round==epoch)Reset(host==null?"Не удалось запустить Link: "+e.Message:"Сеанс завершён: соединение разорвано.");
     }
   }
   int AskHost(int epoch,string address,CancellationToken cancel){
