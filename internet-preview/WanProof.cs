@@ -5,12 +5,21 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Text;
 using System.Diagnostics;
+using System.Drawing;
 using LinkApp;
 
 static class WanProof {
   static void Assert(bool condition,string message){if(!condition)throw new IOException(message);}
   static void Run(LinkRelayEndpoint endpoint,int grant){
-    var fixture=Encoding.ASCII.GetBytes("SYNTHETIC_MEDIA_ONLY");
+    byte[] fixture;
+    using(var screen=new Bitmap(3840,2160))
+    using(var canvas=Graphics.FromImage(screen))
+    using(var encoder=new RemoteIo.BoundedJpeg(87,true)){
+      canvas.Clear(Color.White);
+      for(int y=12;y<2160;y+=22)canvas.DrawString("Link synthetic desk "+y,SystemFonts.DefaultFont,Brushes.Black,12,y);
+      int len;var data=encoder.Encode(screen,out len);
+      fixture=new byte[len];Buffer.BlockCopy(data,0,fixture,0,len);
+    }
     using(var c=new CancellationTokenSource(20000))
     using(var shown=new ManualResetEventSlim())
     using(var consent=new ManualResetEventSlim())
@@ -34,9 +43,10 @@ static class WanProof {
       consent.Set();
       Assert(viewing.Wait(8000)&&viewing.Result==grant,"Wrong verdict");
       if(grant>0){
-        int n;var b=new byte[128];
+        int n;var b=new byte[Wire.MaxFrame];
         Wire.Read(guest.Stream,new byte[5],b,(k,l)=>k==Wire.Frame&&l==fixture.Length,out n);
-        Assert(Encoding.ASCII.GetString(b,0,n)=="SYNTHETIC_MEDIA_ONLY","Wrong fixture");
+        var image=RemoteIo.Decode(b,n,true);
+        Assert(image.PixelWidth==3840&&image.PixelHeight==2160&&n<=Wire.MaxFrame,"Wrong native image dimensions or cap");
         if((grant&Wire.AudioGrant)!=0){
           var pcm=new byte[3840];
           Wire.Read(guest.Stream,new byte[5],pcm,(k,l)=>k==Wire.Audio&&l==pcm.Length,out n);
