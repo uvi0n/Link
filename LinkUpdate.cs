@@ -8,10 +8,12 @@ using System.Security.Cryptography;
 using System.Diagnostics;
 using System.Threading;
 using System.Reflection;
+using System.Collections.Generic;
+using System.Web.Script.Serialization;
 
 static class LinkUpdate {
   public const string Releases="https://github.com/uvi0n/Link/releases";
-  const string Download=Releases+"/latest/download/";
+  const string LatestApi="https://api.github.com/repos/uvi0n/Link/releases/latest";
   const string ManifestFile="link-update.txt", SignatureFile="link-update.sig";
   const string BinaryFile="Link-update.exe", PendingName=".link-update", DisableName=".link-no-auto-update";
   const int MaxExe=4*1024*1024;
@@ -70,14 +72,29 @@ static class LinkUpdate {
       return v;
     }catch(IOException){return null;}catch(UnauthorizedAccessException){return null;}catch(CryptographicException){return null;}
   }
-  static byte[] Fetch(string name,int max,CancellationToken cancel,bool optional){
-    Uri uri=new Uri(Download+name);
+  static Version AnnouncedVersion(byte[] metadata) {
+    try{
+      var parser=new JavaScriptSerializer{MaxJsonLength=65536,RecursionLimit=32};
+      var parsed=parser.DeserializeObject(new UTF8Encoding(false,true).GetString(metadata)) as Dictionary<string,object>;
+      object value;
+      string tag=parsed!=null&&parsed.TryGetValue("tag_name",out value)?value as string:null;
+      if(tag==null||!Regex.IsMatch(tag,@"\Av(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\z"))
+        throw new IOException("Не удалось определить версию релиза Link для Windows.");
+      return Version.Parse(tag.Substring(1)+".0");
+    }catch(ArgumentException e){throw new IOException("Не удалось прочитать сведения о релизе Link.",e);}
+      catch(InvalidOperationException e){throw new IOException("Не удалось прочитать сведения о релизе Link.",e);}
+  }
+  static byte[] Fetch(Uri uri,int max,CancellationToken cancel,bool optional,bool metadata){
     ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
     for(int hop=0;hop<5;hop++){
-      if(uri.Scheme!=Uri.UriSchemeHttps||!uri.IsDefaultPort||(!uri.Host.Equals("github.com",StringComparison.OrdinalIgnoreCase)&&!uri.Host.EndsWith(".githubusercontent.com",StringComparison.OrdinalIgnoreCase)))throw new IOException("Unexpected update host.");
+      bool trusted=metadata ? hop==0&&uri.Host=="api.github.com"&&uri.AbsolutePath=="/repos/uvi0n/Link/releases/latest" :
+        uri.Host=="github.com"||uri.Host.EndsWith(".githubusercontent.com",StringComparison.OrdinalIgnoreCase);
+      if(uri.Scheme!=Uri.UriSchemeHttps||!uri.IsDefaultPort||uri.UserInfo.Length!=0||!trusted)throw new IOException("Unexpected update host.");
       cancel.ThrowIfCancellationRequested();
       var request=(HttpWebRequest)WebRequest.Create(uri);
       request.UserAgent="Link/"+Current;request.AllowAutoRedirect=false;
+      if(metadata)request.Accept="application/vnd.github+json";
+      request.Headers[HttpRequestHeader.CacheControl]="no-cache";
       request.Timeout=9000;request.ReadWriteTimeout=9000;
       request.CachePolicy=new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.Reload);
       using(cancel.Register(()=>request.Abort())){
@@ -109,20 +126,32 @@ static class LinkUpdate {
     }catch(IOException){}catch(UnauthorizedAccessException){}
   }
   public static string Check(string root, CancellationToken token,bool manual){
+    return Check(root,token,manual,Current,Fetch);
+  }
+  // Internal transport seam lets the Windows self-test replay stale CDN responses without network.
+  internal static string Check(string root,CancellationToken token,bool manual,Version current,
+                               Func<Uri,int,CancellationToken,bool,bool,byte[]> fetch){
     if(!RealDir(root)||!RealFile(Path.Combine(root,"Link.exe")))throw new IOException("Распакуй Link в обычную папку, где можно сохранять файлы.");
     if(!manual&&!Enabled(root))return "Автообновление выключено.";
     string pending=Path.Combine(root,PendingName), existingHash;
     var ready=Validate(pending,out existingHash);
-    if(ready!=null&&ready>Current)return "Link "+ready.ToString(3)+" загружен. Установится при следующем запуске.";
+    if(ready!=null&&ready>current)return "Link "+ready.ToString(3)+" загружен. Установится при следующем запуске.";
     if(Directory.Exists(pending))RemoveStage(pending);
-    var manifest=Fetch(ManifestFile,512,token,true);
-    if(manifest==null)return "Подписанных обновлений пока нет.";
-    var sig=Fetch(SignatureFile,384,token,false);
+    token.ThrowIfCancellationRequested();
+    var freshness=DateTime.UtcNow.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    var metadata=fetch(new Uri(LatestApi+"?fresh="+freshness),65536,token,true,true);
+    if(metadata==null)return "Подписанного обновления пока нет.";
+    var announced=AnnouncedVersion(metadata);
+    if(announced<current)return "Канал обновлений не предлагает более новую версию Link.";
+    if(announced==current)return "Установлена последняя версия Link.";
+    var exact=Releases+"/download/v"+announced.ToString(3)+"/";
+    var manifest=fetch(new Uri(exact+ManifestFile),512,token,true,false);
+    if(manifest==null)return "Для нового релиза Link ещё нет подписанного обновления.";
+    var sig=fetch(new Uri(exact+SignatureFile),384,token,false,false);
     string hash;
     var v=Authenticate(manifest,sig,out hash);
-    if(v==null)throw new IOException("Подпись обновления не прошла проверку.");
-    if(v<=Current)return "Установлена последняя версия Link.";
-    var exe=Fetch(BinaryFile,MaxExe,token,false);
+    if(v==null||v!=announced)throw new IOException("Подпись или версия обновления Link не прошла проверку.");
+    var exe=fetch(new Uri(exact+BinaryFile),MaxExe,token,false,false);
     using(var input=new MemoryStream(exe)){if(!Matches(input,hash))throw new IOException("Контрольная сумма обновления не совпала.");}
     string tmp=Path.Combine(root,".link-stage-"+Guid.NewGuid().ToString("N"));
     Directory.CreateDirectory(tmp);

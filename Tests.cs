@@ -30,7 +30,51 @@ static class Tests {
     Require(NetworkChoice.Selection(choices,other.Address)==0&&NetworkChoice.Selection(new NetworkChoice[0],null)==-1,"network selection fallback");
     Require(wifi.ToString().Contains("192.168.10.24")&&wifi.ToString().Contains("Wi-Fi")&&vpn.ToString().Contains("Tailscale")&&!vpn.ToString().Contains("\u202E"),"network labels are clear and stripped of control characters");
   }
+  static void UpdateFeed(){
+    var root=Path.Combine(Path.GetTempPath(),"Link-feed-test-"+Guid.NewGuid().ToString("N"));
+    var local=Path.Combine(root,"Link.exe");
+    Directory.CreateDirectory(root);
+    try{
+      File.WriteAllBytes(local,new byte[0]);
+      var current=new Version(0,1,3,0);
+      var visits=new System.Collections.Generic.List<Uri>();
+      Func<string,bool,bool> run=(metadata,serveFakeSignature)=>{
+        visits.Clear();
+        try{
+          LinkUpdate.Check(root,CancellationToken.None,true,current,(uri,limit,token,optional,isMetadata)=>{
+            visits.Add(uri);
+            if(isMetadata){
+              Require(uri.Host=="api.github.com"&&uri.AbsolutePath=="/repos/uvi0n/Link/releases/latest"&&
+                      uri.Query.StartsWith("?fresh=",StringComparison.Ordinal),"fresh metadata request");
+              return System.Text.Encoding.UTF8.GetBytes(metadata);
+            }
+            if(uri.AbsolutePath.EndsWith("/link-update.txt",StringComparison.Ordinal)){
+              return serveFakeSignature?System.Text.Encoding.ASCII.GetBytes("link-update-v1\n0.1.3.0\n"+new string('0',64)+"\n"):null;
+            }
+            if(uri.AbsolutePath.EndsWith("/link-update.sig",StringComparison.Ordinal))return new byte[384];
+            throw new Exception("Untrusted update downloaded an executable");
+          });
+          return true;
+        }catch(IOException){return false;}
+      };
+      Require(run("{\"tag_name\":\"v0.1.3\"}",false)&&visits.Count==1,"same version skips assets");
+      Require(run("{\"tag_name\":\"v0.1.2\"}",false)&&visits.Count==1,"older release skips assets");
+      Require(!run("{\"tag_name\":\"macos-v0.1.0-preview\"}",false)&&visits.Count==1,"macOS tags are not Windows downloads");
+      Require(!run("{\"tag_name\":\"v0.1.04\"}",false)&&visits.Count==1,"noncanonical release tag rejected");
+      Require(!run("{\"assets\":[{\"tag_name\":\"v0.1.4\"}]}",false)&&visits.Count==1,"nested tags do not establish release identity");
+      Require(!run("{\"tag_name\":42}",false)&&visits.Count==1,"non-string tag rejected");
+      Require(run("{\"tag_name\":\"v0.1.4\"}",false)&&visits.Count==2&&visits[1].AbsolutePath==
+        "/uvi0n/Link/releases/download/v0.1.4/link-update.txt","manifest follows exact tag; no unsigned update");
+      Require(!run("{\"tag_name\":\"v0.1.4\"}",true)&&visits.Count==3&&visits[2].AbsolutePath==
+        "/uvi0n/Link/releases/download/v0.1.4/link-update.sig","stale unsigned manifest rejected before payload");
+      Require(!Directory.Exists(Path.Combine(root,".link-update")),"nothing unsafe staged");
+    }finally{
+      if(File.Exists(local))File.Delete(local);
+      Directory.Delete(root);
+    }
+  }
   public static void Run(){
+    UpdateFeed();
     NetworkChoices();
     var first=new byte[1600*900*3];new Random(9).NextBytes(first);
     var same=(byte[])first.Clone();
