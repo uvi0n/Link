@@ -1,8 +1,12 @@
-﻿# Link
+# Link
 
 Удалённая помощь для Windows 10/11 x64. **Первая версия, для доверенной локальной сети или уже настроенной частной VPN.**
 
-[Скачать ZIP для Windows](https://github.com/uvi0n/Link/releases/latest/download/Link-Windows-x64.zip) · [Релизы](https://github.com/uvi0n/Link/releases)
+[![Скачать Link (Windows 10 / 11 · 64 бита)](branding/download-windows.svg)](https://github.com/uvi0n/Link/releases/latest/download/Link-Windows-x64.zip)
+
+[Скачать ZIP напрямую](https://github.com/uvi0n/Link/releases/latest/download/Link-Windows-x64.zip) · [Все релизы](https://github.com/uvi0n/Link/releases)
+
+**macOS:** отдельный архив ещё не опубликован.
 
 ## Как подключиться
 
