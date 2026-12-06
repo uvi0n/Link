@@ -32,6 +32,12 @@ static class Tests {
   }
   public static void Run(){
     NetworkChoices();
+    var first=new byte[1600*900*3];new Random(9).NextBytes(first);
+    var same=(byte[])first.Clone();
+    Require(RemoteIo.SamePixels(first,same)&&RemoteIo.SamePixels(new byte[0],new byte[0]),"exact frame equality");
+    same[same.Length-1]^=1;
+    Require(!RemoteIo.SamePixels(first,same)&&!RemoteIo.SamePixels(first,new byte[1])&&
+      !RemoteIo.SamePixels(first,null),"last pixel change, lengths and null");
     Require(Dashboard.ChooseStopShortcut(m=>m==0x4002)=="Ctrl+F10"&&Dashboard.ChooseStopShortcut(m=>m==0x4003)=="Ctrl+Alt+F10"&&Dashboard.ChooseStopShortcut(m=>false)==null,"shortcut and conflict handling");
     Require(Invitation.Private(IPAddress.Parse("192.168.8.2"))&&!Invitation.Private(IPAddress.Loopback)&&!Invitation.Private(IPAddress.Parse("8.8.8.8")),"private address checks");
     Require(Invitation.Private(IPAddress.Parse("100.100.1.2"))&&!Invitation.Private(IPAddress.Parse("100.128.1.1")),"overlay range checks");

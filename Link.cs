@@ -21,7 +21,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Link")]
 [assembly: AssemblyProduct("Link")]
-[assembly: AssemblyVersion("0.1.3.0")]
+[assembly: AssemblyVersion("0.1.4.0")]
 
 namespace LinkApp {
 sealed class NetworkChoice {
@@ -235,7 +235,7 @@ sealed partial class Dashboard:Window {
     appearance.SelectedIndex=PreferredTheme();
     appearance.SelectionChanged+=(sender,eventArgs)=>{if(appearance.SelectedIndex>=0){Palette(appearance.SelectedIndex);StoreTheme(appearance.SelectedIndex);}};
     var choice=Row(Text("Тема",12,dim),appearance);choice.VerticalAlignment=VerticalAlignment.Center;
-    DockPanel.SetDock(choice,Dock.Right);mast.Children.Add(choice);mast.Children.Add(Text("LINK   /   0.1.3  ·  WINDOWS",12,teal,true));
+    DockPanel.SetDock(choice,Dock.Right);mast.Children.Add(choice);mast.Children.Add(Text("LINK   /   0.1.4  ·  WINDOWS",12,teal,true));
     basePage.Children.Add(mast);
     basePage.Children.Add(Text("Помощь на расстоянии",34,ink,true));
     basePage.Children.Add(Text("Покажи свой экран или подключись к человеку, который прислал приглашение.",15,dim));

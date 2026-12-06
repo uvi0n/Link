@@ -15,6 +15,12 @@ using System.Windows.Media.Imaging;
 
 namespace LinkApp {
 static class RemoteIo {
+  [DllImport("msvcrt.dll",CallingConvention=CallingConvention.Cdecl)]
+  static extern int memcmp([In] byte[] a,[In] byte[] b,UIntPtr count);
+  internal static bool SamePixels(byte[] a,byte[] b){
+    return a!=null&&b!=null&&a.Length==b.Length&&
+      (a.Length==0||Object.ReferenceEquals(a,b)||memcmp(a,b,(UIntPtr)(uint)a.Length)==0);
+  }
   [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
   [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h,IntPtr dc);
   [DllImport("gdi32.dll")] static extern bool StretchBlt(IntPtr dest,int x,int y,int w,int h,IntPtr source,int sx,int sy,int sw,int sh,int rop);
@@ -95,19 +101,18 @@ static class RemoteIo {
     readonly Rectangle bounds;
     readonly Bitmap bitmap;
     readonly Graphics target;
-    readonly byte[] pixels;
-    readonly System.Security.Cryptography.SHA256 digest=System.Security.Cryptography.SHA256.Create();
+    byte[] pixels,former;
+    bool previousFrame;
     readonly IntPtr source;
     readonly MemoryStream encoded=new MemoryStream(128*1024);
     readonly EncoderParameters parameters=new EncoderParameters(1);
     readonly ImageCodecInfo jpeg=ImageCodecInfo.GetImageEncoders().First(x=>x.FormatID==ImageFormat.Jpeg.Guid);
-    byte[] former;
     public Capture(Rectangle r,int maxWidth,int maxHeight,int quality){
       bounds=r;
       double scale=Math.Min(1,Math.Min((double)maxWidth/r.Width,(double)maxHeight/r.Height));
       bitmap=new Bitmap(Math.Max(1,(int)(r.Width*scale)),Math.Max(1,(int)(r.Height*scale)),PixelFormat.Format24bppRgb);
       target=Graphics.FromImage(bitmap);
-      pixels=new byte[((bitmap.Width*3+3)&~3)*bitmap.Height];
+      pixels=new byte[bitmap.Width*3*bitmap.Height];former=new byte[pixels.Length];
       parameters.Param[0]=new EncoderParameter(Encoder.Quality,(long)quality);
       source=GetDC(IntPtr.Zero);
       if(source==IntPtr.Zero){Dispose();throw new IOException("Экран недоступен.");}
@@ -120,19 +125,25 @@ static class RemoteIo {
         if(!StretchBlt(h,0,0,bitmap.Width,bitmap.Height,source,bounds.X,bounds.Y,bounds.Width,bounds.Height,0x00cc0020))throw new IOException("Экран недоступен.");
       }finally{target.ReleaseHdc(h);}
       var p=bitmap.LockBits(new Rectangle(0,0,bitmap.Width,bitmap.Height),ImageLockMode.ReadOnly,PixelFormat.Format24bppRgb);
-      try{Marshal.Copy(p.Scan0,pixels,0,pixels.Length);}
+      try{
+        int row=bitmap.Width*3;
+        if(p.Stride==row)Marshal.Copy(p.Scan0,pixels,0,pixels.Length);
+        else{
+          if(Math.Abs(p.Stride)<row)throw new IOException("Некорректный шаг строк кадра.");
+          for(int y=0;y<bitmap.Height;y++)Marshal.Copy(IntPtr.Add(p.Scan0,y*p.Stride),pixels,y*row,row);
+        }
+      }
       finally{bitmap.UnlockBits(p);}
-      var hash=digest.ComputeHash(pixels);
-      if(Invitation.Same(former,hash))return null;
+      if(previousFrame&&SamePixels(former,pixels))return null;
       encoded.Position=0;encoded.SetLength(0);
       bitmap.Save(encoded,jpeg,parameters);
       if(encoded.Length>Wire.MaxFrame)throw new IOException("Кадр слишком большой. Попробуй экономный режим.");
-      former=hash;size=(int)encoded.Length;
+      var swap=former;former=pixels;pixels=swap;previousFrame=true;size=(int)encoded.Length;
       return encoded.GetBuffer();
     }
     public void Dispose(){
       if(source!=IntPtr.Zero)ReleaseDC(IntPtr.Zero,source);
-      digest.Dispose();encoded.Dispose();parameters.Dispose();target.Dispose();bitmap.Dispose();
+      encoded.Dispose();parameters.Dispose();target.Dispose();bitmap.Dispose();
     }
   }
   public static bool HostPacket(int verdict,byte kind,int count){return (kind==Wire.Pulse&&count==0)||(verdict==2&&kind==Wire.Input&&count==5);}
