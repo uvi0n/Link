@@ -25,7 +25,7 @@ sealed partial class Dashboard {
     updateResult=Text(updateEnabled?"Проверяет в фоне. Новая версия установится при следующем запуске.":"Автообновление выключено.",13,dim);
     content.Children.Add(updateResult);
     var box=new CheckBox{Content="Проверять обновления автоматически",IsChecked=updateEnabled,Margin=new Thickness(0,6,0,6)};
-    box.SetResourceReference(Control.ForegroundProperty,"LinkText");
+    box.Style=(Style)FindResource("LinkToggle");
     content.Children.Add(box);
     updateRun=Btn("Проверить сейчас",async()=>await CheckUpdates(true));
     var releases=Btn("Скачать с GitHub",()=>{

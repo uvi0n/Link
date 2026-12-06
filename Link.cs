@@ -21,7 +21,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Link")]
 [assembly: AssemblyProduct("Link")]
-[assembly: AssemblyVersion("0.1.5.0")]
+[assembly: AssemblyVersion("0.1.6.0")]
 
 namespace LinkApp {
 sealed class NetworkChoice {
@@ -115,13 +115,15 @@ static class App {
 sealed partial class Dashboard:Window {
   [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h,int id,uint mods,uint key);
   [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h,int id);
+  [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h,int attribute,ref uint value,int size);
+  const int UseImmersiveDark=20, BorderColor=34, CaptionColor=35, CaptionTextColor=36;
   const int HotId=8755;
   string stopShortcut;
   internal static string ChooseStopShortcut(Func<uint,bool> bind){return bind(0x4002)?"Ctrl+F10":bind(0x4003)?"Ctrl+Alt+F10":null;}
   static Brush ColorAt(string s){return (Brush)new BrushConverter().ConvertFromString(s);}
   readonly Brush ink=ColorAt("#ECF4FF"), dim=ColorAt("#9CAEC8"), muted=ColorAt("#182336"), teal=ColorAt("#99E9DE"), red=ColorAt("#FFB7B7");
   readonly Grid shell=new Grid();
-  readonly ScrollViewer hostScroll;
+  readonly ScrollViewer hostScroll, homeScroll;
   readonly TextBlock status, inviteLabel, viewerStatus, hostMode, hostWarning, hostClock;
   readonly StackPanel basePage, hostPage, watchPage, approval;
   readonly TextBox code, invitation;
@@ -153,6 +155,20 @@ sealed partial class Dashboard:Window {
       Brush b=ColorAt(palettes[mode][i]);b.Freeze();Resources[paletteKeys[i]]=b;
     }
   }
+  static uint ColorRef(Color c){return (uint)(c.R | c.G<<8 | c.B<<16);}
+  uint CaptionBrush(string key){return ColorRef(((SolidColorBrush)Resources[key]).Color);}
+  int ApplyCaption(){
+    if(window==IntPtr.Zero)return -1;
+    uint dark=SystemParameters.HighContrast?0u:1u;
+    DwmSetWindowAttribute(window,UseImmersiveDark,ref dark,sizeof(uint));
+    uint caption=SystemParameters.HighContrast?UInt32.MaxValue:CaptionBrush("LinkCard");
+    uint text=SystemParameters.HighContrast?UInt32.MaxValue:CaptionBrush("LinkText");
+    uint border=SystemParameters.HighContrast?UInt32.MaxValue:CaptionBrush("LinkBorder");
+    int result=DwmSetWindowAttribute(window,CaptionColor,ref caption,sizeof(uint));
+    DwmSetWindowAttribute(window,CaptionTextColor,ref text,sizeof(uint));
+    DwmSetWindowAttribute(window,BorderColor,ref border,sizeof(uint));
+    return result;
+  }
   static int PreferredTheme(){
     try{
       var file=new FileInfo(themeFile);
@@ -169,6 +185,13 @@ sealed partial class Dashboard:Window {
       Resources.MergedDictionaries.Add((ResourceDictionary)System.Windows.Markup.XamlReader.Load(file));
     Palette(PreferredTheme());
     SetResourceReference(BackgroundProperty,"LinkWindow");shell.SetResourceReference(Panel.BackgroundProperty,"LinkWindow");
+  }
+  static T VisualChild<T>(DependencyObject root) where T:DependencyObject{
+    if(root is T)return (T)root;
+    for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++){
+      var child=VisualChild<T>(VisualTreeHelper.GetChild(root,i));if(child!=null)return child;
+    }
+    return null;
   }
   public void RenderPreviews(string dir){
     Directory.CreateDirectory(dir);
@@ -188,6 +211,31 @@ sealed partial class Dashboard:Window {
       using(var stream=File.Create(Path.Combine(dir,"theme-"+j+".png")))encoder.Save(stream);
     }
     Palette(0);
+    shell.Measure(new Size(580,375));shell.Arrange(new Rect(0,0,580,375));shell.UpdateLayout();
+    var bar=VisualChild<System.Windows.Controls.Primitives.ScrollBar>(homeScroll);
+    if(bar==null)throw new IOException("Missing scroll bar.");
+    bar.ApplyTemplate();
+    if(bar.Template.FindName("PART_Track",bar)==null||Math.Abs(bar.Width-12)>.01||
+       homeScroll.ScrollableHeight<=0||homeScroll.ScrollableWidth>0)
+      throw new IOException("Themed scrolling or narrow layout failed.");
+    updateOpen.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    shell.Measure(new Size(580,375));shell.Arrange(new Rect(0,0,580,375));shell.UpdateLayout();
+    var toggle=VisualChild<CheckBox>(basePage);
+    if(toggle==null)throw new IOException("Missing update switch.");
+    toggle.ApplyTemplate();
+    if(toggle.Template.FindName("ToggleTrack",toggle)==null)
+      throw new IOException("Update switch style missing.");
+    new WindowInteropHelper(this).EnsureHandle();
+    var captionChecks=new List<string>();
+    for(int j=0;j<3;j++){
+      Palette(j);
+      int result=ApplyCaption();
+      if(Environment.OSVersion.Version.Build>=22000&&result!=0)
+        throw new IOException("Window caption rejected by DWM: 0x"+result.ToString("X8"));
+      captionChecks.Add("Palette "+j+": DWM status 0x"+result.ToString("X8")+", requested COLORREF 0x"+CaptionBrush("LinkCard").ToString("X6"));
+    }
+    File.WriteAllLines(Path.Combine(dir,"caption.txt"),captionChecks);
+    Palette(0);ApplyCaption();
     Show(hostPage);hostMode.Text="Запрос на подключение"; hostWarning.Text="Проверь, что это тот человек, которого ты ждёшь.";Reveal(approval);
     shell.Measure(new Size(920,640));shell.Arrange(new Rect(0,0,920,640));shell.UpdateLayout();
     controlApprove.ApplyTemplate();dismiss.ApplyTemplate();
@@ -204,23 +252,24 @@ sealed partial class Dashboard:Window {
     return t;
   }
   Button Btn(string label,Action click,bool primary=false,bool end=false){
-    var b=new Button{Content=label,Padding=new Thickness(15,9,15,9),Margin=new Thickness(0,6,8,4),MinHeight=36,
+    var b=new Button{Content=label,Padding=new Thickness(15,9,15,9),Margin=new Thickness(0,6,8,4),MinHeight=38,
       FontWeight=FontWeights.SemiBold,HorizontalContentAlignment=HorizontalAlignment.Center};
     b.Style=(Style)FindResource(end?"LinkDanger":primary?"LinkPrimary":"LinkButton");
     b.Click+=(s,e)=>click();return b;
   }
   Border Card(StackPanel p){var b=new Border{Child=p,CornerRadius=new CornerRadius(15),Padding=new Thickness(19),Margin=new Thickness(0,5,0,7),BorderThickness=new Thickness(1)};b.SetResourceReference(Border.BackgroundProperty,"LinkCard");b.SetResourceReference(Border.BorderBrushProperty,"LinkBorder");return b;}
   StackPanel Row(params UIElement[] es){var p=new StackPanel{Orientation=Orientation.Horizontal};foreach(var e in es)p.Children.Add(e);return p;}
+  WrapPanel Wrap(params UIElement[] es){var p=new WrapPanel();foreach(var e in es)p.Children.Add(e);return p;}
   void Collapse(UIElement v){v.Visibility=Visibility.Collapsed;}
   void Reveal(UIElement v){v.Visibility=Visibility.Visible;}
   TextBox Input(string name,bool readOnly=false){
-    var t=new TextBox{IsReadOnly=readOnly,MaxLength=100,MinHeight=35,Margin=new Thickness(0,7,0,5),Padding=new Thickness(9,7,9,7),
+    var t=new TextBox{IsReadOnly=readOnly,MaxLength=100,MinHeight=38,Margin=new Thickness(0,7,0,5),Padding=new Thickness(9,7,9,7),
       FontFamily=new FontFamily("Consolas")};
     t.Style=(Style)FindResource("LinkInput");
     System.Windows.Automation.AutomationProperties.SetName(t,name);return t;
   }
   ComboBox Selection(string name){
-    var c=new ComboBox{Margin=new Thickness(0,4,0,5),MinHeight=36,HorizontalContentAlignment=HorizontalAlignment.Left};
+    var c=new ComboBox{Margin=new Thickness(0,4,0,5),MinHeight=38,HorizontalContentAlignment=HorizontalAlignment.Left};
     c.Style=(Style)FindResource("LinkSelect");System.Windows.Automation.AutomationProperties.SetName(c,name);return c;
   }
   public Dashboard(){
@@ -228,14 +277,15 @@ sealed partial class Dashboard:Window {
     SetupAppearance();FontFamily=new FontFamily("Segoe UI");FontSize=14;UseLayoutRounding=true;
     Content=shell;
     basePage=new StackPanel{Margin=new Thickness(28,16,28,18)};
-    shell.Children.Add(new ScrollViewer{Content=basePage,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+    homeScroll=new ScrollViewer{Content=basePage,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+    shell.Children.Add(homeScroll);
     var mast=new DockPanel{LastChildFill=true};
     var appearance=Selection("Оформление");appearance.MinWidth=148;appearance.Margin=new Thickness(6,0,0,4);
     appearance.Items.Add("Графит");appearance.Items.Add("Синий");appearance.Items.Add("Мята");
     appearance.SelectedIndex=PreferredTheme();
-    appearance.SelectionChanged+=(sender,eventArgs)=>{if(appearance.SelectedIndex>=0){Palette(appearance.SelectedIndex);StoreTheme(appearance.SelectedIndex);}};
+    appearance.SelectionChanged+=(sender,eventArgs)=>{if(appearance.SelectedIndex>=0){Palette(appearance.SelectedIndex);ApplyCaption();StoreTheme(appearance.SelectedIndex);}};
     var choice=Row(Text("Тема",12,dim),appearance);choice.VerticalAlignment=VerticalAlignment.Center;
-    DockPanel.SetDock(choice,Dock.Right);mast.Children.Add(choice);mast.Children.Add(Text("LINK   /   0.1.5  ·  WINDOWS",12,teal,true));
+    DockPanel.SetDock(choice,Dock.Right);mast.Children.Add(choice);mast.Children.Add(Text("LINK   /   "+LinkUpdate.Current.ToString(3)+"  ·  WINDOWS",12,teal,true));
     basePage.Children.Add(mast);
     basePage.Children.Add(Text("Помощь на расстоянии",34,ink,true));
     basePage.Children.Add(Text("Покажи свой экран или подключись к человеку, который прислал приглашение.",15,dim));
@@ -266,6 +316,13 @@ sealed partial class Dashboard:Window {
     var shareCard=Card(share);var guestCard=Card(connect);
     Grid.SetColumn(shareCard,0);Grid.SetColumn(guestCard,2);
     home.Children.Add(shareCard);home.Children.Add(guestCard);basePage.Children.Add(home);
+    home.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+    home.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+    home.SizeChanged+=(s,e)=>{
+      bool narrow=e.NewSize.Width<610;
+      Grid.SetRow(guestCard,narrow?1:0);Grid.SetColumn(guestCard,narrow?0:2);
+      Grid.SetColumnSpan(shareCard,narrow?3:1);Grid.SetColumnSpan(guestCard,narrow?3:1);
+    };
     status=Text("Входящие подключения выключены",14,teal,true);basePage.Children.Add(status);
     basePage.Children.Add(Text("Одна локальная сеть или уже настроенная частная VPN. Нет облачного ретранслятора, фонового доступа, передачи файлов или буфера обмена.",13,dim));
     basePage.Children.Add(Btn("Обновить список сетей",RefreshAddresses));
@@ -278,13 +335,13 @@ sealed partial class Dashboard:Window {
     inviteLabel=Text("Одноразовое приглашение",13,teal,true);hostPage.Children.Add(inviteLabel);
     invitation=Input("Одноразовый код Link",true);hostPage.Children.Add(invitation);
     shareCopy=Btn("Копировать код",CopyInvite,true);
-    hostPage.Children.Add(Row(shareCopy,Btn("Отключить",()=>Reset("Сеанс завершён."),false,true)));
+    hostPage.Children.Add(Wrap(shareCopy,Btn("Отключить",()=>Reset("Сеанс завершён."),false,true)));
     approval=new StackPanel{Margin=new Thickness(0,8,0,0)};Collapse(approval);
     approval.Children.Add(Text("Что разрешить этому человеку?",17,ink,true));
     viewApprove=Btn("Только просмотр",()=>Grant(1),true);
     controlApprove=Btn("Мышь и клавиатура",()=>Grant(2));
     dismiss=Btn("Отклонить",()=>Grant(0));
-    approval.Children.Add(Row(viewApprove,controlApprove,dismiss));hostPage.Children.Add(approval);
+    approval.Children.Add(Wrap(viewApprove,controlApprove,dismiss));hostPage.Children.Add(approval);
     watchPage=new StackPanel{Margin=new Thickness(18,10,18,8)};Collapse(watchPage);shell.Children.Add(watchPage);
     viewerStatus=Text("Подключение",17,ink,true);
     watchPage.Children.Add(Row(viewerStatus,Btn("Отключиться",()=>Reset("Сеанс завершён."),false,true)));
@@ -313,7 +370,7 @@ sealed partial class Dashboard:Window {
     preview.PreviewKeyDown+=(s,e)=>KeyEvent(e,false);preview.PreviewKeyUp+=(s,e)=>KeyEvent(e,true);
     preview.LostKeyboardFocus+=(s,e)=>ReleaseControls();Deactivated+=(s,e)=>ReleaseControls();
     StateChanged+=(s,e)=>{if(host!=null&&WindowState==WindowState.Minimized)Dispatcher.BeginInvoke(new Action(()=>{if(host!=null)WindowState=WindowState.Normal;}));};
-    SourceInitialized+=(s,e)=>{window=new WindowInteropHelper(this).Handle;HwndSource.FromHwnd(window).AddHook(WinProc);};
+    SourceInitialized+=(s,e)=>{window=new WindowInteropHelper(this).Handle;HwndSource.FromHwnd(window).AddHook(WinProc);ApplyCaption();};
     SystemEvents.SessionSwitch+=OnSession;SystemEvents.DisplaySettingsChanged+=OnDisplays;
     AddUpdates();
     Closing+=(s,e)=>{closing=true;Reset("");SystemEvents.SessionSwitch-=OnSession;SystemEvents.DisplaySettingsChanged-=OnDisplays;};
