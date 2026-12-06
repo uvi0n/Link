@@ -25,6 +25,7 @@ static class WanProof {
       },(verdict,tls,stop)=>{
         Assert(verdict==grant&&consent.IsSet&&grant>0,"Gate not upheld");
         Wire.Write(tls,Wire.Frame,fixture,fixture.Length);
+        if((verdict&Wire.AudioGrant)!=0)Wire.Write(tls,Wire.Audio,new byte[3840],3840);
         Assert(tls.ReadByte()==42,"Fixture confirmation failed");
       }));
       var viewing=Task.Run(()=>guest.Connect(decoded,c.Token,endpoint));
@@ -36,6 +37,11 @@ static class WanProof {
         int n;var b=new byte[128];
         Wire.Read(guest.Stream,new byte[5],b,(k,l)=>k==Wire.Frame&&l==fixture.Length,out n);
         Assert(Encoding.ASCII.GetString(b,0,n)=="SYNTHETIC_MEDIA_ONLY","Wrong fixture");
+        if((grant&Wire.AudioGrant)!=0){
+          var pcm=new byte[3840];
+          Wire.Read(guest.Stream,new byte[5],pcm,(k,l)=>k==Wire.Audio&&l==pcm.Length,out n);
+          Assert(Array.TrueForAll(pcm,x=>x==0),"Synthetic audio changed");
+        }
         guest.Stream.WriteByte(42);
       }
       Assert(hosting.Wait(5500),"Host did not close");
@@ -46,7 +52,7 @@ static class WanProof {
     try{
       var endpoint=LinkRelayEndpoint.TryLoad();
       Assert(endpoint!=null,"Local pilot configuration unavailable");
-      Run(endpoint,0);Run(endpoint,1);Run(endpoint,2);return 0;
+      Run(endpoint,0);Run(endpoint,1);Run(endpoint,2);Run(endpoint,6);return 0;
     }catch(Exception e){Console.Error.WriteLine(e.GetType().Name+": "+e.Message);return 1;}
   }
 }
