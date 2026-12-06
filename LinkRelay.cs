@@ -90,7 +90,8 @@ sealed class RelayHost : ISessionHost {
           int verdict=approve("через интернет");
           if(stop.IsCancellationRequested)return;
           Wire.Write(inner,Wire.Verdict,new byte[]{(byte)verdict},1);
-          if(verdict==1||verdict==2){
+          if(!Wire.ValidGrant(verdict,true))throw new IOException("Недопустимый режим сеанса.");
+          if(verdict!=0){
             inner.ReadTimeout=8000;inner.WriteTimeout=8000;
             using(var cap=CancellationTokenSource.CreateLinkedTokenSource(stop.Token)){
               cap.CancelAfter(TimeSpan.FromHours(1));

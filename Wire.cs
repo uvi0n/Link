@@ -65,8 +65,11 @@ sealed class Invitation {
   public static byte[] Random(int n){var b=new byte[n];using(var rng=RandomNumberGenerator.Create())rng.GetBytes(b);return b;}
 }
 static class Wire {
-  public const byte Hello=1,Verdict=2,Frame=3,Pulse=4,Input=5;
+  public const byte Hello=1,Verdict=2,Frame=3,Pulse=4,Input=5,Audio=6;
   public const int MaxFrame=750000;
+  public const int AudioGrant=4;
+  public static bool ValidGrant(int v,bool relay){return v==0||v==1||v==2||(relay&&(v==5||v==6));}
+  public static int ControlGrant(int v){return v&3;}
   public static X509Certificate2 NewCert(){
     using(var rsa=RSA.Create(2048)){
       var req=new CertificateRequest("CN=Link session",rsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
@@ -205,7 +208,7 @@ sealed class Guest : IDisposable {
       Stream.ReadTimeout=52000;
       int n;var b=new byte[1];
       Wire.Read(Stream,new byte[5],b,(t,k)=>t==Wire.Verdict&&k==1,out n);
-      if(b[0]>2)throw new IOException("Неверный ответ ПК.");
+      if(!Wire.ValidGrant(b[0],invite.RelayTicket!=null))throw new IOException("Неверный ответ ПК.");
       Stream.ReadTimeout=8500;Stream.WriteTimeout=8500;
       return b[0];
     }

@@ -1,4 +1,4 @@
-﻿
+
 using System;
 using System.IO;
 using System.Linq;
@@ -182,12 +182,14 @@ static class RemoteIo {
   }
   public static bool HostPacket(int verdict,byte kind,int count){return (kind==Wire.Pulse&&count==0)||(verdict==2&&kind==Wire.Input&&count==5);}
   public static void Serve(SslStream s,Rectangle bounds,int verdict,int preset,CancellationToken cancel,Action onDone){
+    bool allowAudio=(verdict&Wire.AudioGrant)!=0;
+    int control=Wire.ControlGrant(verdict);
     var read=Task.Run(()=>{
       using(var input=new Inputs(bounds)){
         try {
           byte[] h=new byte[5],b=new byte[5];int n,events=0;var interval=Stopwatch.StartNew();
           while(!cancel.IsCancellationRequested){
-            byte type=Wire.Read(s,h,b,(t,k)=>HostPacket(verdict,t,k),out n);
+            byte type=Wire.Read(s,h,b,(t,k)=>HostPacket(control,t,k),out n);
             if(type==Wire.Input){
               if(interval.ElapsedMilliseconds>1000){interval.Restart();events=0;}
               if(++events>220||!CheckCommand(b))throw new IOException("Недопустимый ввод.");
@@ -201,7 +203,10 @@ static class RemoteIo {
     try{
       int maxW=preset==0?960:preset==1?1280:1600,maxH=preset==0?540:preset==1?720:900;
       int quality=preset==0?55:preset==1?68:82;
+      using(var playback=new LinkAudio.PlaybackCapture())
       using(var cap=new Capture(bounds,maxW,maxH,quality)){
+        bool audio=allowAudio&&playback.Start(true,true,()=>new LinkAudio.WasapiRenderTap());
+        var pcm=audio?new byte[LinkAudio.Blocks.Frame]:null;
         var heartbeat=Stopwatch.StartNew();int idle=0,lastFrameBytes=0;
         while(!cancel.IsCancellationRequested&&!read.IsCompleted){
           var start=Stopwatch.StartNew();
@@ -211,7 +216,14 @@ static class RemoteIo {
             idle++;
             if(heartbeat.ElapsedMilliseconds>=1100){Wire.Write(s,Wire.Pulse,null,0);heartbeat.Restart();}
           }
-          cancel.WaitHandle.WaitOne(Math.Max(1,CapturePeriodMilliseconds(preset,idle,lastFrameBytes)-(int)start.ElapsedMilliseconds));
+          int period=CapturePeriodMilliseconds(preset,idle,lastFrameBytes);
+          if(!audio)cancel.WaitHandle.WaitOne(Math.Max(1,period-(int)start.ElapsedMilliseconds));
+          else while(!cancel.IsCancellationRequested&&!read.IsCompleted){
+            for(int i=0;i<3&&playback.TryTake(pcm)&&!cancel.IsCancellationRequested;i++)Wire.Write(s,Wire.Audio,pcm,pcm.Length);
+            int remaining=period-(int)start.ElapsedMilliseconds;
+            if(remaining<=0)break;
+            cancel.WaitHandle.WaitOne(Math.Min(10,remaining));
+          }
         }
       }
     }finally{

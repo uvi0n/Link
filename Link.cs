@@ -1,4 +1,4 @@
-﻿
+
 using System;
 using System.IO;
 using System.Linq;
@@ -136,6 +136,7 @@ sealed partial class Dashboard:Window {
   readonly StackPanel shareOptions;
   readonly Button shareSettings;
   readonly Button hostGo, guestGo, shareCopy, viewApprove, controlApprove, dismiss;
+  readonly CheckBox audioApprove;
   readonly Image preview;
   ISessionHost host; Guest guest; CancellationTokenSource life;
   Outbox box; TaskCompletionSource<int> decision;
@@ -463,6 +464,9 @@ sealed partial class Dashboard:Window {
     viewApprove=Btn("Только просмотр",()=>Grant(1),true);LabelButton(viewApprove,"Только просмотр","eye");
     controlApprove=Btn("Разрешить управление",()=>Grant(2));LabelButton(controlApprove,"Разрешить управление","keys");
     dismiss=Btn("Отклонить",()=>Grant(0));LabelButton(dismiss,"Отклонить","deny");
+    audioApprove=new CheckBox{Content="Передавать звук компьютера (не микрофон)",Foreground=ink,Margin=new Thickness(0,8,0,9),IsChecked=false};
+    audioApprove.Visibility=Visibility.Collapsed;
+    options.Children.Add(audioApprove);
     options.Children.Add(Wrap(viewApprove,controlApprove,dismiss));approval.Children.Add(Card(options));hostPage.Children.Add(approval);
     watchPage=new StackPanel{Margin=new Thickness(18,10,18,8)};Collapse(watchPage);shell.Children.Add(watchPage);
     viewerStatus=Text("Подключение",17,ink,true);
@@ -611,6 +615,8 @@ sealed partial class Dashboard:Window {
       hostMode.Text="Запрос на подключение";
       hostWarning.Text=viaRelay?"Через интернет-тест предъявили код. Подтверди только если ждёшь этого человека.":
         "Устройство "+address+" предъявило код. Подтверди только если ждёшь этого человека.";
+      audioApprove.IsChecked=false;
+      audioApprove.Visibility=viaRelay?Visibility.Visible:Visibility.Collapsed;
       controlApprove.IsEnabled=ownsHotkey;
       controlApprove.ToolTip=ownsHotkey?null:"Ctrl+F10 и Ctrl+Alt+F10 заняты. Для безопасности доступен только просмотр.";
       Reveal(approval);
@@ -621,7 +627,8 @@ sealed partial class Dashboard:Window {
   void Grant(int mode){
     if(mode==2&&!ownsHotkey)return;
     var current=decision;
-    if(current!=null&&current.TrySetResult(mode)){
+    int granted=mode!=0&&audioApprove.IsVisible&&audioApprove.IsChecked==true?mode|Wire.AudioGrant:mode;
+    if(current!=null&&current.TrySetResult(granted)){
       decision=null;Collapse(approval);
       hostMode.Text=mode==0?"Запрос отклонён":"Устанавливаю соединение…";
     }
@@ -629,7 +636,8 @@ sealed partial class Dashboard:Window {
   void SetActiveHost(int mode){
     ClearInvite();Collapse(approval);Reveal(hostClock);
     hostClock.Text=ownsHotkey?"Быстрое отключение: "+stopShortcut:"Доступ прекращается при закрытии окна.";
-    hostMode.Text=mode==2?"Экран и управление передаются":"Экран виден · управление выключено";
+    hostMode.Text=Wire.ControlGrant(mode)==2?"Экран и управление передаются":"Экран виден · управление выключено";
+    if((mode&Wire.AudioGrant)!=0)hostMode.Text+=" · звук разрешён";
     hostWarning.Text="Отключить можно в любой момент. Сеанс не дольше 1 часа.";
     prevWidth=Width;prevHeight=Height;hostLayout=true;
     WindowState=WindowState.Normal;Width=570;Height=226;Topmost=true;
@@ -651,16 +659,21 @@ sealed partial class Dashboard:Window {
       var verdict=await Task.Run(()=>local.Connect(invite,tokenSource.Token,invite.RelayTicket==null?null:relayEndpoint));
       if(closing||round!=epoch){local.Dispose();return;}
       if(verdict==0){Reset("На другом ПК отказали в доступе или код больше не действует.");return;}
-      allowedControl=verdict==2;
+      allowedControl=Wire.ControlGrant(verdict)==2;
+      bool audioGranted=(verdict&Wire.AudioGrant)!=0;
       viewerStatus.Text=allowedControl?"Управление разрешено":"Только просмотр";
       var outbox=new Outbox();box=outbox;
       var send=Task.Run(()=>{try{outbox.WriteLoop(local.Stream,tokenSource.Token);}catch(IOException){local.Dispose();}catch(ObjectDisposedException){}catch(System.Net.Sockets.SocketException){local.Dispose();}});
       try{
         await Task.Run(()=>{
+          using(var output=new LinkAudio.PlaybackOutput()){
+          bool audio=audioGranted&&output.Start(true,()=>new LinkAudio.WasapiPlayback());
           var h=new byte[5];var data=new byte[Wire.MaxFrame];int n;
           while(!tokenSource.IsCancellationRequested){
-            byte type=Wire.Read(local.Stream,h,data,(t,k)=>(t==Wire.Frame&&k>=11)||(t==Wire.Pulse&&k==0),out n);
+            byte type=Wire.Read(local.Stream,h,data,(t,k)=>(t==Wire.Frame&&k>=11)||(t==Wire.Pulse&&k==0)||(audioGranted&&t==Wire.Audio&&k==LinkAudio.Blocks.Frame),out n);
             if(type==Wire.Frame)Present(epoch,RemoteIo.Decode(data,n));
+            else if(type==Wire.Audio&&audio&&!tokenSource.IsCancellationRequested)output.Push(data,n);
+          }
           }
         });
       }finally{local.Dispose();tokenSource.Cancel();}
