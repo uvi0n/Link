@@ -1,4 +1,4 @@
-﻿
+
 using System;
 using System.IO;
 using System.Net;
@@ -81,6 +81,13 @@ static class Wire {
     if(n<0||n>data.Length||!accept(header[0],n))throw new IOException("Недопустимый пакет.");
     ReadAll(s,data,0,n);return header[0];
   }
+  internal static bool AuthenticateGuest(Stream s,byte[] secret,Func<bool> fresh){
+    var offered=new byte[Invitation.NonceLength];int n;
+    try{
+      Read(s,new byte[5],offered,(t,k)=>t==Hello&&k==offered.Length,out n);
+      return Invitation.Same(offered,secret)&&fresh();
+    }finally{Array.Clear(offered,0,offered.Length);}
+  }
   public static void Config(TcpClient c){c.NoDelay=true;c.ReceiveTimeout=9000;c.SendTimeout=9000;}
   public static SslStream Client(TcpClient c,Invitation invite){
     var s=new SslStream(c.GetStream(),false,(sender,cert,chain,errors)=>{
@@ -130,10 +137,7 @@ sealed class Host : IDisposable {
             if(!Invitation.Allowed(ip,loopback))continue;
             Wire.Config(c);
             using(var s=Wire.Server(c,cert)){
-              var sec=new byte[Invitation.NonceLength];int n;
-              Wire.Read(s,new byte[5],sec,(t,k)=>t==Wire.Hello&&k==sec.Length,out n);
-              bool auth=Invitation.Same(sec,Invite.Secret)&&age.Elapsed<ttl;
-              Array.Clear(sec,0,sec.Length);
+              bool auth=Wire.AuthenticateGuest(s,Invite.Secret,()=>age.Elapsed<ttl);
               if(!auth){Wire.Write(s,Wire.Verdict,new byte[]{0},1);continue;}
               acceptedToken=true;listen.Stop();
               int verdict=approve(ip.ToString());
