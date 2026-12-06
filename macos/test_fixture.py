@@ -54,6 +54,9 @@ def run_fixture(exe, ctx, cert_digest, jpeg, scenario):
                         sock.sendall(frame[:2])
                         time.sleep(0.1)
                         sock.sendall(frame[2:])
+                        # A real host keeps the session open after delivering a frame.
+                        while stream.read(5):
+                            pass
         except Exception as exc:
             errors.append(exc)
 
