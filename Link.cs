@@ -1,4 +1,4 @@
-
+﻿
 using System;
 using System.IO;
 using System.Linq;
@@ -127,13 +127,17 @@ sealed partial class Dashboard:Window {
   readonly TextBlock status, inviteLabel, viewerStatus, hostMode, hostWarning, hostClock;
   readonly StackPanel basePage, hostPage, watchPage, approval;
   readonly TextBox code, invitation;
-  readonly ComboBox network, quality;
+  readonly ComboBox network, quality, connectionMode;
+  readonly StackPanel localNetworkOptions;
+  readonly TextBlock pilotHint;
+  readonly LinkRelayEndpoint relayEndpoint;
+  bool InternetSelected{get{return relayEndpoint!=null&&connectionMode.SelectedIndex==1;}}
   readonly TextBlock networkHint;
   readonly StackPanel shareOptions;
   readonly Button shareSettings;
   readonly Button hostGo, guestGo, shareCopy, viewApprove, controlApprove, dismiss;
   readonly Image preview;
-  Host host; Guest guest; CancellationTokenSource life;
+  ISessionHost host; Guest guest; CancellationTokenSource life;
   Outbox box; TaskCompletionSource<int> decision;
   BitmapSource lastFrame; int frameScheduled, round;
   volatile bool closing;
@@ -200,8 +204,19 @@ sealed partial class Dashboard:Window {
     network.Items.Clear();
     network.Items.Add(new NetworkChoice(IPAddress.Parse("192.168.10.24"),"Wi-Fi","",NetworkInterfaceType.Wireless80211,true));network.SelectedIndex=0;
     hostGo.IsEnabled=true;network.IsEnabled=true;
+    if((relayEndpoint==null&&connectionMode.Items.Count!=1)||(relayEndpoint!=null&&connectionMode.Items.Count!=2)||InternetSelected!=(relayEndpoint!=null))
+      throw new IOException("Pilot visibility or default route changed.");
+    if(relayEndpoint!=null){
+      if(!InternetSelected||localNetworkOptions.Visibility!=Visibility.Collapsed||
+         pilotHint.Visibility!=Visibility.Visible||!hostGo.IsEnabled)
+        throw new IOException("Internet pilot controls did not switch.");
+      connectionMode.SelectedIndex=0;
+      if(InternetSelected||localNetworkOptions.Visibility!=Visibility.Visible||pilotHint.Visibility!=Visibility.Collapsed)
+        throw new IOException("LAN fallback did not switch.");
+      connectionMode.SelectedIndex=1;
+    }
     SetShareOptions(false);
-    if(shareOptions.Visibility!=Visibility.Collapsed||System.Windows.Automation.AutomationProperties.GetName(hostGo)!="Создать приглашение")
+    if(shareOptions.Visibility!=Visibility.Collapsed||System.Windows.Automation.AutomationProperties.GetName(hostGo)!=(relayEndpoint==null?"Создать приглашение":"Создать код для интернет-теста"))
       throw new IOException("Default invite controls are not simplified or accessible.");
     shareSettings.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     if(shareOptions.Visibility!=Visibility.Visible)throw new IOException("Share settings cannot be opened.");
@@ -318,7 +333,8 @@ sealed partial class Dashboard:Window {
   }
   FrameworkElement LocalHint(){
     var symbol=MakeIcon("shield",15);symbol.Margin=new Thickness(0,1,7,0);symbol.VerticalAlignment=VerticalAlignment.Top;
-    var description=Text("Только локальная сеть или частный VPN. Сеанс начинается после подтверждения.",12,dim);
+    var description=Text(relayEndpoint==null?"Только локальная сеть или частный VPN. Сеанс начинается после подтверждения.":
+      "Локальная сеть, частный VPN или закрытый интернет-тест. Сеанс начинается после подтверждения.",12,dim);
     description.Margin=new Thickness(0);
     var line=new DockPanel{Margin=new Thickness(0,0,0,2)};
     DockPanel.SetDock(symbol,Dock.Left);line.Children.Add(symbol);line.Children.Add(description);
@@ -336,7 +352,7 @@ sealed partial class Dashboard:Window {
   void Collapse(UIElement v){v.Visibility=Visibility.Collapsed;}
   void Reveal(UIElement v){v.Visibility=Visibility.Visible;}
   TextBox Input(string name,bool readOnly=false){
-    var t=new TextBox{IsReadOnly=readOnly,MaxLength=100,MinHeight=38,Margin=new Thickness(0,7,0,5),Padding=new Thickness(9,7,9,7),
+    var t=new TextBox{IsReadOnly=readOnly,MaxLength=256,MinHeight=38,Margin=new Thickness(0,7,0,5),Padding=new Thickness(9,7,9,7),
       FontFamily=new FontFamily("Consolas")};
     t.Style=(Style)FindResource("LinkInput");
     System.Windows.Automation.AutomationProperties.SetName(t,name);return t;
@@ -345,7 +361,14 @@ sealed partial class Dashboard:Window {
     var c=new ComboBox{Margin=new Thickness(0,4,0,5),MinHeight=38,HorizontalContentAlignment=HorizontalAlignment.Left};
     c.Style=(Style)FindResource("LinkSelect");System.Windows.Automation.AutomationProperties.SetName(c,name);return c;
   }
-  public Dashboard(){
+  static LinkRelayEndpoint ReadPilotEndpoint(){
+    try{return LinkRelayEndpoint.TryLoad();}
+    catch(IOException){return null;}
+    catch(UnauthorizedAccessException){return null;}
+  }
+  public Dashboard():this(ReadPilotEndpoint()){}
+  Dashboard(LinkRelayEndpoint endpoint){
+    relayEndpoint=endpoint;
     Title="Link · Удалённая помощь";Width=920;Height=640;MinWidth=570;MinHeight=185;WindowStartupLocation=initialLocation;
     SetupAppearance();FontFamily=new FontFamily("Segoe UI");FontSize=14;UseLayoutRounding=true;
     Content=shell;
@@ -377,16 +400,31 @@ sealed partial class Dashboard:Window {
     LabelButton(shareSettings,"Настройки показа","sliders");
     shareSettings.Margin=new Thickness(0,9,0,0);shareSettings.HorizontalAlignment=HorizontalAlignment.Left;
     share.Children.Add(shareSettings);
-    shareOptions.Children.Add(Text("Частная сеть",12,dim));
-    network=Selection("Сеть для входящего приглашения");shareOptions.Children.Add(network);
+    connectionMode=Selection("Тип подключения");
+    connectionMode.Items.Add("Локальная сеть или частный VPN");
+    if(relayEndpoint!=null){
+      connectionMode.Items.Add("Через интернет (тест)");
+      int spot=share.Children.IndexOf(hostGo);
+      share.Children.Insert(spot,Text("Тип подключения",12,dim));share.Children.Insert(spot+1,connectionMode);
+    }
+    connectionMode.SelectedIndex=relayEndpoint==null?0:1;
+    pilotHint=Text("Закрытый тест. На обоих ПК нужна настроенная тестовая версия Link. Ты всё равно подтверждаешь сеанс на этом ПК.",12,dim);
+    pilotHint.Visibility=Visibility.Collapsed;
+    if(relayEndpoint!=null)share.Children.Insert(share.Children.IndexOf(hostGo),pilotHint);
+    localNetworkOptions=new StackPanel();
+    shareOptions.Children.Add(localNetworkOptions);
+    localNetworkOptions.Children.Add(Text("Частная сеть",12,dim));
+    network=Selection("Сеть для входящего приглашения");localNetworkOptions.Children.Add(network);
     network.ToolTip="Выбери Wi-Fi или Ethernet для общей сети, либо адаптер своего VPN.";
-    networkHint=Text("Выбери сеть, которая доступна обоим ПК.",12,dim);shareOptions.Children.Add(networkHint);
+    networkHint=Text("Выбери сеть, которая доступна обоим ПК.",12,dim);localNetworkOptions.Children.Add(networkHint);
+    var refresh=Btn("Обновить список сетей",RefreshAddresses);refresh.Margin=new Thickness(0,6,0,0);
+    localNetworkOptions.Children.Add(refresh);
     shareOptions.Children.Add(Text("Качество основного экрана",12,dim));
     quality=Selection("Качество экрана");
     foreach(var item in new[]{"Экономно · до 540p","Баланс · до 720p","Чётко · до 900p"})quality.Items.Add(item);
     quality.SelectedIndex=1;shareOptions.Children.Add(quality);
-    var refresh=Btn("Обновить список сетей",RefreshAddresses);refresh.Margin=new Thickness(0,6,0,0);
-    shareOptions.Children.Add(refresh);share.Children.Add(shareOptions);
+    connectionMode.SelectionChanged+=(sender,eventArgs)=>UpdateConnectionMode();
+    share.Children.Add(shareOptions);
     var connect=new StackPanel();
     connect.Children.Add(CardTitle("Помочь другому","join"));
     connect.Children.Add(Text("Попроси код из Link. Вставь его и дождись, пока владелец второго ПК подтвердит доступ.",14,dim));
@@ -469,6 +507,13 @@ sealed partial class Dashboard:Window {
     shareOptions.Visibility=open?Visibility.Visible:Visibility.Collapsed;
     LabelButton(shareSettings,open?"Скрыть настройки показа":"Настройки показа","sliders");
   }
+  void UpdateConnectionMode(){
+    var internet=InternetSelected;
+    localNetworkOptions.Visibility=internet?Visibility.Collapsed:Visibility.Visible;
+    pilotHint.Visibility=internet?Visibility.Visible:Visibility.Collapsed;
+    LabelButton(hostGo,internet?"Создать код для интернет-теста":"Создать приглашение","screen");
+    hostGo.IsEnabled=life==null&&(internet||network.SelectedIndex>=0);
+  }
   void RefreshAddresses(){
     var before=network.SelectedItem as NetworkChoice;
     NetworkChoice[] choices;
@@ -479,7 +524,7 @@ sealed partial class Dashboard:Window {
     network.SelectedIndex=NetworkChoice.Selection(choices,before==null?null:before.Address);
     network.IsEnabled=choices.Length>0;
     if(choices.Length==0)SetShareOptions(true);
-    hostGo.IsEnabled=network.SelectedIndex>=0;
+    UpdateConnectionMode();
     networkHint.Text=choices.Length>0?"Выбери сеть, которая доступна обоим ПК.":
       "Подключись к Wi-Fi, Ethernet или частному VPN и обнови список.";
   }
@@ -513,21 +558,27 @@ sealed partial class Dashboard:Window {
   }
   async Task StartHost(){
     if(life!=null||host!=null||guest!=null)return;
-    var choice=network.SelectedItem as NetworkChoice;if(choice==null)return;var ip=choice.Address;
+    bool viaRelay=InternetSelected;
+    var choice=network.SelectedItem as NetworkChoice;
+    if(!viaRelay&&choice==null)return;
     var screen=System.Windows.Forms.Screen.PrimaryScreen;
     if(screen==null){status.Text="Не найден основной экран.";return;}
     var bounds=screen.Bounds;int preset=quality.SelectedIndex;
     status.Text="Создаю приглашение…";hostGo.IsEnabled=false;guestGo.IsEnabled=false;
     PauseUpdateCheck();var tokenSource=new CancellationTokenSource();life=tokenSource;int epoch=++round;
     try{
-      var made=await Task.Run(()=>new Host(ip,TimeSpan.FromMinutes(5)));
+      const int inviteMinutes=5;
+      var made=await Task.Run<ISessionHost>(()=>viaRelay
+        ? (ISessionHost)new RelayHost(relayEndpoint,TimeSpan.FromMinutes(inviteMinutes),tokenSource.Token)
+        : new Host(choice.Address,TimeSpan.FromMinutes(inviteMinutes)));
       if(closing||round!=epoch){made.Stop();await Task.Run(()=>made.Run(x=>0,(v,s,t)=>{}));return;}
       host=made;
       stopShortcut=window==IntPtr.Zero?null:ChooseStopShortcut(mods=>RegisterHotKey(window,HotId,mods,0x79));
       ownsHotkey=stopShortcut!=null;
       Topmost=true;Show(hostPage);
-      hostMode.Text="Жду подключение";
+      hostMode.Text=viaRelay?"Жду подключение через интернет-тест":"Жду подключение";
       hostWarning.Text="Основной экран будет виден только после твоего подтверждения.";
+      inviteLabel.Text=viaRelay?"Одноразовый код интернет-теста":"Одноразовое приглашение";
       invitation.Text=made.Invite.Encode();
       LabelButton(shareCopy,"Копировать код","copy");Reveal(inviteLabel);Reveal(invitation);Reveal(shareCopy);Collapse(approval);
       expiry=DateTime.UtcNow.AddMinutes(5);
@@ -540,24 +591,26 @@ sealed partial class Dashboard:Window {
       };
       invitationClock.Start();
       string summary="Сеанс завершён. Для нового подключения создай другой код.";
-      await Task.Run(()=>made.Run(addr=>AskHost(epoch,addr,tokenSource.Token),(mode,s,t)=>{
+      await Task.Run(()=>made.Run(addr=>AskHost(epoch,addr,tokenSource.Token,viaRelay),(mode,s,t)=>{
         if(!closing)Dispatcher.Invoke(new Action(()=>{if(!closing&&round==epoch)SetActiveHost(mode);}));
         if(closing||round!=epoch||t.IsCancellationRequested)return;
         RemoteIo.Serve(s,bounds,mode,preset,t,made.Stop);
       }));
       if(!closing&&round==epoch)Reset(summary);
     }catch(Exception e){
-      if(!closing&&round==epoch)Reset(host==null?"Не удалось запустить Link: "+e.Message:"Сеанс завершён: соединение разорвано.");
+      if(!closing&&round==epoch)Reset(host!=null?"Сеанс завершён: соединение разорвано.":
+        viaRelay?"Не удалось начать интернет-тест. Проверь подключение и настройки тестовой версии.":"Не удалось запустить Link: "+e.Message);
     }
   }
-  int AskHost(int epoch,string address,CancellationToken cancel){
+  int AskHost(int epoch,string address,CancellationToken cancel,bool viaRelay){
     var choice=new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
     Ui(()=>{
       if(round!=epoch||closing){choice.TrySetResult(0);return;}
       decision=choice;ClearInvite();Collapse(hostClock);
       if(invitationClock!=null)invitationClock.Stop();
       hostMode.Text="Запрос на подключение";
-      hostWarning.Text="Устройство "+address+" предъявило код. Подтверди только если ждёшь этого человека.";
+      hostWarning.Text=viaRelay?"Через интернет-тест предъявили код. Подтверди только если ждёшь этого человека.":
+        "Устройство "+address+" предъявило код. Подтверди только если ждёшь этого человека.";
       controlApprove.IsEnabled=ownsHotkey;
       controlApprove.ToolTip=ownsHotkey?null:"Ctrl+F10 и Ctrl+Alt+F10 заняты. Для безопасности доступен только просмотр.";
       Reveal(approval);
@@ -586,12 +639,16 @@ sealed partial class Dashboard:Window {
     Invitation invite;
     try{invite=Invitation.Parse(code.Text);}
     catch(FormatException e){status.Text=e.Message;return;}
+    if(invite.RelayTicket!=null&&relayEndpoint==null){
+      status.Text="Это код интернет-теста. Для него нужна настроенная тестовая версия Link на обоих ПК.";
+      return;
+    }
     code.Clear();
     var local=new Guest();guest=local;
     PauseUpdateCheck();var tokenSource=new CancellationTokenSource();life=tokenSource;
     int epoch=++round;Show(watchPage);viewerStatus.Text="Жду подтверждения на другом ПК…";
     try{
-      var verdict=await Task.Run(()=>local.Connect(invite,tokenSource.Token));
+      var verdict=await Task.Run(()=>local.Connect(invite,tokenSource.Token,invite.RelayTicket==null?null:relayEndpoint));
       if(closing||round!=epoch){local.Dispose();return;}
       if(verdict==0){Reset("На другом ПК отказали в доступе или код больше не действует.");return;}
       allowedControl=verdict==2;
@@ -659,7 +716,7 @@ sealed partial class Dashboard:Window {
     box=null;allowedControl=false;Interlocked.Exchange(ref lastFrame,null);preview.Source=null;
     ClearInvite();Collapse(approval);Reveal(hostClock);Topmost=false;
     if(hostLayout){Width=prevWidth;Height=prevHeight;hostLayout=false;}
-    Show(basePage);status.Text=note;hostGo.IsEnabled=network.SelectedIndex>=0;guestGo.IsEnabled=true;
+    Show(basePage);status.Text=note;UpdateConnectionMode();guestGo.IsEnabled=true;
   }
 }
 }
