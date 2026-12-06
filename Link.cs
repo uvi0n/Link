@@ -423,6 +423,7 @@ sealed partial class Dashboard:Window {
     shareOptions.Children.Add(Text("Качество основного экрана",12,dim));
     quality=Selection("Качество экрана");
     foreach(var item in new[]{"Экономно · до 540p","Баланс · до 720p","Чётко · до 900p"})quality.Items.Add(item);
+    if(relayEndpoint!=null)quality.Items.Add("Исходное разрешение · до 4K");
     quality.SelectedIndex=1;shareOptions.Children.Add(quality);
     connectionMode.SelectionChanged+=(sender,eventArgs)=>UpdateConnectionMode();
     share.Children.Add(shareOptions);
@@ -567,7 +568,7 @@ sealed partial class Dashboard:Window {
     if(!viaRelay&&choice==null)return;
     var screen=System.Windows.Forms.Screen.PrimaryScreen;
     if(screen==null){status.Text="Не найден основной экран.";return;}
-    var bounds=screen.Bounds;int preset=quality.SelectedIndex;
+    var bounds=screen.Bounds;int preset=quality.SelectedIndex==3&&!viaRelay?2:quality.SelectedIndex;
     status.Text="Создаю приглашение…";hostGo.IsEnabled=false;guestGo.IsEnabled=false;
     PauseUpdateCheck();var tokenSource=new CancellationTokenSource();life=tokenSource;int epoch=++round;
     try{
@@ -671,7 +672,7 @@ sealed partial class Dashboard:Window {
           var h=new byte[5];var data=new byte[Wire.MaxFrame];int n;
           while(!tokenSource.IsCancellationRequested){
             byte type=Wire.Read(local.Stream,h,data,(t,k)=>(t==Wire.Frame&&k>=11)||(t==Wire.Pulse&&k==0)||(audioGranted&&t==Wire.Audio&&k==LinkAudio.Blocks.Frame),out n);
-            if(type==Wire.Frame)Present(epoch,RemoteIo.Decode(data,n));
+            if(type==Wire.Frame)Present(epoch,RemoteIo.Decode(data,n,invite.RelayTicket!=null));
             else if(type==Wire.Audio&&audio&&!tokenSource.IsCancellationRequested)output.Push(data,n);
           }
           }

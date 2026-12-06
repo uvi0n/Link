@@ -1,4 +1,4 @@
-﻿
+
 using System;
 using System.IO;
 using System.Drawing;
@@ -88,6 +88,14 @@ static class Tests {
     var bytes=RemoteIo.Synthetic();var image=RemoteIo.Decode(bytes,bytes.Length);
     Require(image.PixelWidth==320&&image.PixelHeight==180,"JPEG frame dimensions");
     Require(!RemoteIo.JpegSize(new byte[]{1,2},2,out intW,out intH),"invalid JPEG");
+    using(var fourK=new Bitmap(3840,2160))using(var g=Graphics.FromImage(fourK))using(var enc=new RemoteIo.BoundedJpeg(87,true)){
+      g.Clear(Color.White);
+      for(int y=10;y<2160;y+=22)g.DrawString("Link synthetic fine text / "+y,SystemFonts.DefaultFont,Brushes.Black,12,y);
+      int size,w,h;var packet=enc.Encode(fourK,out size);
+      Require(!RemoteIo.JpegSize(packet,size,out w,out h),"LAN retains original decode cap");
+      var native=RemoteIo.Decode(packet,size,true);
+      Require(native.PixelWidth==3840&&native.PixelHeight==2160&&size<=Wire.MaxFrame,"bounded native 4K text");
+    }
     Require(RemoteIo.CheckCommand(RemoteIo.Command(5,65535,65535))&&!RemoteIo.CheckCommand(RemoteIo.Command(7,91)),"validate input and block Windows key");
     var p=RemoteIo.PointFor(new Rectangle(-1920,0,1920,1080),65535,65535);
     Require(p.X==-1&&p.Y==1079,"coordinate limits");

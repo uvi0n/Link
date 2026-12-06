@@ -98,7 +98,15 @@ static class RemoteIo {
       keys.Clear();
     }
   }
+  internal static Size NativeFrameLimit(Rectangle bounds){
+    return bounds.Height>bounds.Width?new Size(2160,3840):new Size(3840,2160);
+  }
   internal static int CapturePeriodMilliseconds(int preset,int idle,int lastFrameBytes){
+    if(preset==3){
+      if(idle>=8)return 130;
+      // Keep at most one frame in flight, and give large frames more time.
+      return lastFrameBytes>256*1024?125:83;
+    }
     // Back off on still screens without making the first desktop change wait 220 ms.
     if(idle>=8)return preset==0?180:125;
     // Keep the previous cadence for heavy frames instead of increasing peak bandwidth.
@@ -107,12 +115,13 @@ static class RemoteIo {
   internal sealed class BoundedJpeg:IDisposable {
     readonly ImageCodecInfo codec=ImageCodecInfo.GetImageEncoders().First(x=>x.FormatID==ImageFormat.Jpeg.Guid);
     readonly MemoryStream encoded=new MemoryStream(128*1024);
-    readonly EncoderParameters primary, fallback, emergency;
+    readonly EncoderParameters primary, fallback, emergency, compact, lastResort;
     static EncoderParameters At(int quality){
       var p=new EncoderParameters(1);p.Param[0]=new EncoderParameter(Encoder.Quality,(long)quality);return p;
     }
-    public BoundedJpeg(int quality){
+    public BoundedJpeg(int quality,bool native=false){
       primary=At(quality);fallback=At(quality>68?68:50);emergency=quality>68?At(50):null;
+      if(native){compact=At(26);lastResort=At(9);}
     }
     int Encode(Bitmap bitmap,EncoderParameters quality){
       encoded.Position=0;encoded.SetLength(0);bitmap.Save(encoded,codec,quality);return checked((int)encoded.Length);
@@ -121,10 +130,12 @@ static class RemoteIo {
       size=Encode(bitmap,primary);
       if(size>Wire.MaxFrame)size=Encode(bitmap,fallback);
       if(size>Wire.MaxFrame&&emergency!=null)size=Encode(bitmap,emergency);
+      if(size>Wire.MaxFrame&&compact!=null)size=Encode(bitmap,compact);
+      if(size>Wire.MaxFrame&&lastResort!=null)size=Encode(bitmap,lastResort);
       if(size>Wire.MaxFrame)throw new IOException("Кадр слишком большой. Попробуй экономный режим.");
       return encoded.GetBuffer();
     }
-    public void Dispose(){encoded.Dispose();primary.Dispose();fallback.Dispose();if(emergency!=null)emergency.Dispose();}
+    public void Dispose(){encoded.Dispose();primary.Dispose();fallback.Dispose();if(emergency!=null)emergency.Dispose();if(compact!=null)compact.Dispose();if(lastResort!=null)lastResort.Dispose();}
   }
   sealed class Capture:IDisposable {
     readonly Rectangle bounds;
@@ -135,13 +146,13 @@ static class RemoteIo {
     readonly IntPtr source;
     readonly BoundedJpeg encoder;
     readonly bool nativeSize;
-    public Capture(Rectangle r,int maxWidth,int maxHeight,int quality){
+    public Capture(Rectangle r,int maxWidth,int maxHeight,int quality,bool native=false){
       bounds=r;
       double scale=Math.Min(1,Math.Min((double)maxWidth/r.Width,(double)maxHeight/r.Height));
       bitmap=new Bitmap(Math.Max(1,(int)(r.Width*scale)),Math.Max(1,(int)(r.Height*scale)),PixelFormat.Format24bppRgb);
       target=Graphics.FromImage(bitmap);
       pixels=new byte[bitmap.Width*3*bitmap.Height];former=new byte[pixels.Length];
-      encoder=new BoundedJpeg(quality);
+      encoder=new BoundedJpeg(quality,native);
       nativeSize=bitmap.Width==r.Width&&bitmap.Height==r.Height;
 
       source=GetDC(IntPtr.Zero);
@@ -202,9 +213,10 @@ static class RemoteIo {
     });
     try{
       int maxW=preset==0?960:preset==1?1280:1600,maxH=preset==0?540:preset==1?720:900;
-      int quality=preset==0?55:preset==1?68:82;
+      if(preset==3){var lim=NativeFrameLimit(bounds);maxW=lim.Width;maxH=lim.Height;}
+      int quality=preset==0?55:preset==1?68:preset==3?87:82;
       using(var playback=new LinkAudio.PlaybackCapture())
-      using(var cap=new Capture(bounds,maxW,maxH,quality)){
+      using(var cap=new Capture(bounds,maxW,maxH,quality,preset==3)){
         bool audio=allowAudio&&playback.Start(true,true,()=>new LinkAudio.WasapiRenderTap());
         var pcm=audio?new byte[LinkAudio.Blocks.Frame]:null;
         var heartbeat=Stopwatch.StartNew();int idle=0,lastFrameBytes=0;
@@ -231,7 +243,7 @@ static class RemoteIo {
       try{read.Wait(1000);}catch(AggregateException){}
     }
   }
-  public static bool JpegSize(byte[] b,int n,out int width,out int height){
+  public static bool JpegSize(byte[] b,int n,out int width,out int height,bool native=false){
     width=height=0;if(n<11||n>b.Length||b[0]!=255||b[1]!=216)return false;
     for(int p=2;p<n-3;){
       if(b[p++]!=255)return false;
@@ -242,14 +254,15 @@ static class RemoteIo {
       if(marker==0xc0){
         if(len<11||b[p+2]!=8)return false;
         height=(b[p+3]<<8)|b[p+4];width=(b[p+5]<<8)|b[p+6];
-        return width>=1&&height>=1&&width<=1600&&height<=900&&(b[p+7]==1||b[p+7]==3);
+        bool dimensions=native?Math.Max(width,height)<=3840&&Math.Min(width,height)<=2160:width<=1600&&height<=900;
+        return width>=1&&height>=1&&dimensions&&(b[p+7]==1||b[p+7]==3);
       }
       p+=len;
     }
     return false;
   }
-  public static BitmapSource Decode(byte[] frame,int n){
-    int w,h;if(!JpegSize(frame,n,out w,out h))throw new IOException("Некорректный видеокадр.");
+  public static BitmapSource Decode(byte[] frame,int n,bool native=false){
+    int w,h;if(!JpegSize(frame,n,out w,out h,native))throw new IOException("Некорректный видеокадр.");
     var image=new BitmapImage();
     using(var m=new MemoryStream(frame,0,n,false)){
       image.BeginInit();image.StreamSource=m;image.CacheOption=BitmapCacheOption.OnLoad;image.EndInit();
