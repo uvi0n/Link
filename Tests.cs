@@ -1,4 +1,4 @@
-
+﻿
 using System;
 using System.IO;
 using System.Drawing;
@@ -73,7 +73,28 @@ static class Tests {
       Directory.Delete(root);
     }
   }
+  static void AdaptiveVideoDiagnostics(){
+    var manual=new AdaptivePicture(3,false);
+    for(int i=1;i<=8;i++)Require(!manual.Observe(83,230,150,i*1000),"manual native never adapts");
+    Require(manual.Level==3,"manual native is retained");
+    var adaptive=new AdaptivePicture(2,true);
+    Require(!adaptive.Observe(83,170,70,1300)&&!adaptive.Observe(83,84,20,1400)&&
+      !adaptive.Observe(83,170,70,1500)&&!adaptive.Observe(83,170,70,1600),"one slow frame does not lower quality");
+    Require(adaptive.Observe(83,170,70,1700)&&adaptive.Level==1,"sustained pressure lowers one level");
+    for(int i=0;i<30;i++)Require(!adaptive.Observe(83,25,5,2000+i*90),"no rapid upshift");
+    Require(adaptive.Observe(83,25,5,10000)&&adaptive.Level==2,"quality recovers to selected ceiling");
+    for(int i=0;i<100;i++)Require(!adaptive.Observe(83,8,2,11000+i*90),"no upgrade above selected quality");
+    var slot=new LatestPicture();
+    var bytes=RemoteIo.Synthetic();
+    var old=RemoteIo.Decode(bytes,bytes.Length);
+    var latest=RemoteIo.Decode(bytes,bytes.Length);
+    Require(slot.Offer(old)&&!slot.Offer(latest)&&slot.Skipped==1&&Object.ReferenceEquals(slot.Take(),latest)&&
+      slot.Offer(old)&&slot.Skipped==1,"only replaced presentation frames are counted");
+    Require(LatestPicture.Summary(true,12,320,180,1).Contains("TCP до сервера Link")&&
+      LatestPicture.Summary(false,null,0,0,0).Contains("TCP до ПК: —"),"RTT exposes true scope and missing data");
+  }
   public static void Run(){
+    AdaptiveVideoDiagnostics();
     UpdateFeed();
     NetworkChoices();
     var first=new byte[1600*900*3];new Random(9).NextBytes(first);
@@ -126,6 +147,8 @@ static class Tests {
         var c=Task.Run(()=>valid.Connect(Invitation.Parse(invitation,true),CancellationToken.None));
         Require(show.Wait(3500)&&frames==0&&!c.IsCompleted,"no screen before consent");
         allow.Set();Require(c.Wait(3500)&&c.Result==1,"approved viewer connected");
+        if(Environment.OSVersion.Version.Build>=22000)Require(valid.TcpRttMilliseconds().GetValueOrDefault(0)>0,
+          "actual Windows TCP RTT from the connected loopback socket");
         int n;var b=new byte[Wire.MaxFrame];
         byte tag=Wire.Read(valid.Stream,new byte[5],b,(t,k)=>t==Wire.Frame&&k<=Wire.MaxFrame,out n);
         Require(tag==Wire.Frame&&RemoteIo.Decode(b,n).PixelWidth==320,"encrypted frame arrives");

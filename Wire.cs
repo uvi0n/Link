@@ -1,4 +1,4 @@
-
+﻿
 using System;
 using System.IO;
 using System.Net;
@@ -194,6 +194,23 @@ sealed class Host : ISessionHost {
 sealed class Guest : IDisposable {
   readonly TcpClient c=new TcpClient(AddressFamily.InterNetwork);
   public SslStream Stream {get;private set;}
+  internal double? TcpRttMilliseconds(){
+    // SIO_TCP_INFO TCP_INFO_v0, measured to the other end of this exact TCP socket.
+    // In relay mode that is the relay, not the other user's computer.
+    const int tcpInfo=unchecked((int)0xD8000027);
+    const int rttUsOffset=20;
+    try{
+      var socket=c.Client;
+      if(socket==null||!socket.Connected)return null;
+      var stats=new byte[128];
+      int len=socket.IOControl(tcpInfo,new byte[4],stats);
+      if(len<rttUsOffset+4)return null;
+      uint rttUs=BitConverter.ToUInt32(stats,rttUsOffset);
+      return rttUs==0?(double?)null:rttUs/1000.0;
+    }catch(SocketException){return null;}
+     catch(ObjectDisposedException){return null;}
+     catch(PlatformNotSupportedException){return null;}
+  }
   public int Connect(Invitation invite,CancellationToken cancel,LinkRelayEndpoint endpoint=null){
     using(cancel.Register(()=>c.Close())){
       if(invite.RelayTicket!=null){

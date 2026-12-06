@@ -1,4 +1,4 @@
-
+﻿
 using System;
 using System.IO;
 using System.Linq;
@@ -134,6 +134,26 @@ static class App {
   }
   static bool first;
 }
+sealed class LatestPicture {
+  BitmapSource pending;
+  int ticket;
+  long skipped;
+  public long Skipped{get{return Interlocked.Read(ref skipped);}}
+  public bool Offer(BitmapSource frame){
+    if(Interlocked.Exchange(ref pending,frame)!=null)Interlocked.Increment(ref skipped);
+    return Interlocked.Exchange(ref ticket,1)==0;
+  }
+  public BitmapSource Take(){
+    Interlocked.Exchange(ref ticket,0);
+    return Interlocked.Exchange(ref pending,null);
+  }
+  internal static string Summary(bool relay,double? tcpRtt,int width,int height,long skipped){
+    string route=relay?"TCP до сервера Link":"TCP до ПК";
+    string delay=!tcpRtt.HasValue?"—":tcpRtt.Value<1?"<1 мс":Math.Round(tcpRtt.Value).ToString()+" мс";
+    string resolution=width>0&&height>0?"Кадр "+width+"×"+height+"   ·   ":"";
+    return route+": "+delay+"   ·   "+resolution+"Не показано кадров: "+skipped;
+  }
+}
 sealed partial class Dashboard:Window {
   [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h,int id,uint mods,uint key);
   [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h,int id);
@@ -162,7 +182,11 @@ sealed partial class Dashboard:Window {
   readonly Image preview;
   ISessionHost host; Guest guest; CancellationTokenSource life;
   Outbox box; TaskCompletionSource<int> decision;
-  BitmapSource lastFrame; int frameScheduled, round;
+  int round;
+  readonly CheckBox adaptivePicture;
+  readonly TextBlock viewerDiagnostics;
+  System.Windows.Threading.DispatcherTimer diagnosticsClock;
+  bool normalAdaptive=true, nativeAdaptive, settingAdaptive;
   volatile bool closing;
   bool allowedControl, ownsHotkey, holdingLeft,holdingRight, hostLayout, clipboardOwned;
   string copiedInvite;
@@ -305,6 +329,25 @@ sealed partial class Dashboard:Window {
     var confirm=new RenderTargetBitmap(920,640,96,96,PixelFormats.Pbgra32);confirm.Render(shell);
     var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(confirm));
     using(var stream=File.Create(Path.Combine(dir,"approval.png")))png.Save(stream);
+    // Verify the visible controls without opening a network listener or a user window.
+    if(adaptivePicture.IsChecked!=true)throw new IOException("Standard quality must adapt by default.");
+    if(quality.Items.Count==4){
+      quality.SelectedIndex=3;
+      if(adaptivePicture.IsChecked!=false)throw new IOException("Native quality should remain fixed unless enabled.");
+      quality.SelectedIndex=1;
+      if(adaptivePicture.IsChecked!=true)throw new IOException("Switching profiles lost the standard choice.");
+    }
+    Show(watchPage);viewerStatus.Text="Только просмотр";
+    var frame=RemoteIo.Synthetic();preview.Source=RemoteIo.Decode(frame,frame.Length);
+    viewerDiagnostics.Text=LatestPicture.Summary(true,22,320,180,4);Reveal(viewerDiagnostics);
+    preview.Height=330;
+    shell.Measure(new Size(580,510));shell.Arrange(new Rect(0,0,580,510));shell.UpdateLayout();
+    if(viewerDiagnostics.ActualHeight<=0||!viewerDiagnostics.Text.Contains("Не показано кадров: 4"))
+      throw new IOException("Viewer diagnostics are not visible.");
+    var view=new RenderTargetBitmap(580,510,96,96,PixelFormats.Pbgra32);
+    view.Render(shell);
+    var viewPng=new PngBitmapEncoder();viewPng.Frames.Add(BitmapFrame.Create(view));
+    using(var stream=File.Create(Path.Combine(dir,"viewer-diagnostics.png")))viewPng.Save(stream);
   }
   TextBlock Text(string text,double em,Brush brush,bool bold=false){
     var t=new TextBlock{Text=text,FontSize=em,FontWeight=bold?FontWeights.SemiBold:FontWeights.Normal,
@@ -447,6 +490,17 @@ sealed partial class Dashboard:Window {
     foreach(var item in new[]{"Экономно · до 540p","Баланс · до 720p","Чётко · до 900p"})quality.Items.Add(item);
     if(relayEndpoint!=null)quality.Items.Add("Исходное разрешение · до 4K");
     quality.SelectedIndex=1;shareOptions.Children.Add(quality);
+    adaptivePicture=new CheckBox{Content="Подстраивать картинку при нагрузке",IsChecked=true,Margin=new Thickness(0,7,0,3)};
+    adaptivePicture.Style=(Style)FindResource("LinkToggle");
+    adaptivePicture.ToolTip="При длительной нагрузке Link временно снижает качество, затем возвращается к выбранному. Для 4K выключено по умолчанию.";
+    adaptivePicture.Checked+=(sender,eventArgs)=>SaveAdaptiveChoice();
+    adaptivePicture.Unchecked+=(sender,eventArgs)=>SaveAdaptiveChoice();
+    quality.SelectionChanged+=(sender,eventArgs)=>{
+      settingAdaptive=true;
+      adaptivePicture.IsChecked=quality.SelectedIndex==3?nativeAdaptive:normalAdaptive;
+      settingAdaptive=false;
+    };
+    shareOptions.Children.Add(adaptivePicture);
     connectionMode.SelectionChanged+=(sender,eventArgs)=>UpdateConnectionMode();
     share.Children.Add(shareOptions);
     var connect=new StackPanel();
@@ -499,10 +553,15 @@ sealed partial class Dashboard:Window {
     var viewerBar=new DockPanel{LastChildFill=true};
     DockPanel.SetDock(leave,Dock.Right);viewerBar.Children.Add(leave);viewerBar.Children.Add(viewerStatus);
     watchPage.Children.Add(viewerBar);
+    viewerDiagnostics=Text("",12,dim);
+    viewerDiagnostics.ToolTip="Оценка времени туда и обратно по TCP до указанного адресата, не задержка изображения. Счётчик учитывает кадры, заменённые новыми до показа на этом ПК, а не потери в сети.";
+    viewerDiagnostics.Visibility=Visibility.Collapsed;
+    watchPage.Children.Add(viewerDiagnostics);
     preview=new Image{Stretch=Stretch.Uniform,StretchDirection=StretchDirection.Both,Focusable=true,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Top,SnapsToDevicePixels=true};
     var backing=new Border{Child=preview,Background=Brushes.Black,CornerRadius=new CornerRadius(8),Padding=new Thickness(3)};
     watchPage.Children.Add(backing);
-    SizeChanged+=(s,e)=>preview.Height=Math.Max(65,ActualHeight-112);
+    SizeChanged+=(s,e)=>ResizePreview();
+    viewerDiagnostics.IsVisibleChanged+=(s,e)=>ResizePreview();
     preview.MouseMove+=(s,e)=>PointEvent(1,e.GetPosition(preview));
     preview.MouseDown+=(s,e)=>{
       if(e.ChangedButton!=MouseButton.Left&&e.ChangedButton!=MouseButton.Right)return;
@@ -540,6 +599,14 @@ sealed partial class Dashboard:Window {
     pilotHint.Visibility=internet?Visibility.Visible:Visibility.Collapsed;
     LabelButton(hostGo,internet?"Создать код для интернет-режима":"Создать приглашение","screen");
     hostGo.IsEnabled=life==null&&(internet||network.SelectedIndex>=0);
+  }
+  void ResizePreview(){
+    preview.Height=Math.Max(65,ActualHeight-(viewerDiagnostics.Visibility==Visibility.Visible?141:112));
+  }
+  void SaveAdaptiveChoice(){
+    if(settingAdaptive)return;
+    if(quality.SelectedIndex==3)nativeAdaptive=adaptivePicture.IsChecked==true;
+    else normalAdaptive=adaptivePicture.IsChecked==true;
   }
   void RefreshAddresses(){
     var before=network.SelectedItem as NetworkChoice;
@@ -591,6 +658,7 @@ sealed partial class Dashboard:Window {
     var screen=System.Windows.Forms.Screen.PrimaryScreen;
     if(screen==null){status.Text="Не найден основной экран.";return;}
     var bounds=screen.Bounds;int preset=quality.SelectedIndex==3&&!viaRelay?2:quality.SelectedIndex;
+    bool useAdaptive=adaptivePicture.IsChecked==true;
     status.Text="Создаю приглашение…";hostGo.IsEnabled=false;guestGo.IsEnabled=false;
     PauseUpdateCheck();var tokenSource=new CancellationTokenSource();life=tokenSource;int epoch=++round;
     try{
@@ -621,7 +689,7 @@ sealed partial class Dashboard:Window {
       await Task.Run(()=>made.Run(addr=>AskHost(epoch,addr,tokenSource.Token,viaRelay),(mode,s,t)=>{
         if(!closing)Dispatcher.Invoke(new Action(()=>{if(!closing&&round==epoch)SetActiveHost(mode);}));
         if(closing||round!=epoch||t.IsCancellationRequested)return;
-        RemoteIo.Serve(s,bounds,mode,preset,t,made.Stop);
+        RemoteIo.Serve(s,bounds,mode,preset,t,made.Stop,useAdaptive);
       }));
       if(!closing&&round==epoch)Reset(summary);
     }catch(Exception e){
@@ -685,6 +753,8 @@ sealed partial class Dashboard:Window {
       allowedControl=Wire.ControlGrant(verdict)==2;
       bool audioGranted=(verdict&Wire.AudioGrant)!=0;
       viewerStatus.Text=allowedControl?"Управление разрешено":"Только просмотр";
+      var frames=new LatestPicture();
+      StartViewerDiagnostics(local,invite.RelayTicket!=null,frames);
       var outbox=new Outbox();box=outbox;
       var send=Task.Run(()=>{try{outbox.WriteLoop(local.Stream,tokenSource.Token);}catch(IOException){local.Dispose();}catch(ObjectDisposedException){}catch(System.Net.Sockets.SocketException){local.Dispose();}});
       try{
@@ -694,7 +764,7 @@ sealed partial class Dashboard:Window {
           var h=new byte[5];var data=new byte[Wire.MaxFrame];int n;
           while(!tokenSource.IsCancellationRequested){
             byte type=Wire.Read(local.Stream,h,data,(t,k)=>(t==Wire.Frame&&k>=11)||(t==Wire.Pulse&&k==0)||(audioGranted&&t==Wire.Audio&&k==LinkAudio.Blocks.Frame),out n);
-            if(type==Wire.Frame)Present(epoch,RemoteIo.Decode(data,n,invite.RelayTicket!=null));
+            if(type==Wire.Frame)Present(epoch,frames,RemoteIo.Decode(data,n,invite.RelayTicket!=null));
             else if(type==Wire.Audio&&audio&&!tokenSource.IsCancellationRequested)output.Push(data,n);
           }
           }
@@ -709,15 +779,25 @@ sealed partial class Dashboard:Window {
       if(!closing&&round==epoch)Reset("Соединение закрыто или недоступно. Проверь сеть и запроси новый код.");
     }
   }
-  void Present(int epoch,BitmapSource result){
-    if(Volatile.Read(ref round)!=epoch)return;
-    Interlocked.Exchange(ref lastFrame,result);
-    if(Interlocked.Exchange(ref frameScheduled,1)==0){
-      Ui(()=>{
-        Interlocked.Exchange(ref frameScheduled,0);
-        if(round==epoch){var latest=Interlocked.Exchange(ref lastFrame,null);if(latest!=null)preview.Source=latest;}
-      });
-    }
+  void StartViewerDiagnostics(Guest active,bool relay,LatestPicture frames){
+    Action refresh=()=>{
+      if(guest!=active)return;
+      var current=preview.Source as BitmapSource;
+      viewerDiagnostics.Text=LatestPicture.Summary(relay,active.TcpRttMilliseconds(),
+        current==null?0:current.PixelWidth,current==null?0:current.PixelHeight,frames.Skipped);
+    };
+    refresh();
+    Reveal(viewerDiagnostics);
+    diagnosticsClock=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
+    diagnosticsClock.Tick+=(sender,eventArgs)=>refresh();
+    diagnosticsClock.Start();
+  }
+  void Present(int epoch,LatestPicture frames,BitmapSource result){
+    if(Volatile.Read(ref round)!=epoch||!frames.Offer(result))return;
+    Ui(()=>{
+      var latest=frames.Take();
+      if(round==epoch&&latest!=null)preview.Source=latest;
+    });
   }
   bool PointEvent(byte cmd,Point pt,bool clamp=false){
     var src=preview.Source as BitmapSource;
@@ -749,7 +829,9 @@ sealed partial class Dashboard:Window {
     if(host!=null){host.Stop();host=null;}
     if(guest!=null){guest.Dispose();guest=null;}
     if(ownsHotkey){UnregisterHotKey(window,HotId);ownsHotkey=false;}stopShortcut=null;
-    box=null;allowedControl=false;Interlocked.Exchange(ref lastFrame,null);preview.Source=null;
+    if(diagnosticsClock!=null){diagnosticsClock.Stop();diagnosticsClock=null;}
+    Collapse(viewerDiagnostics);
+    box=null;allowedControl=false;preview.Source=null;
     ClearInvite();Collapse(approval);Reveal(hostClock);Topmost=false;
     if(hostLayout){Width=prevWidth;Height=prevHeight;hostLayout=false;}
     Show(basePage);status.Text=note;UpdateConnectionMode();guestGo.IsEnabled=true;

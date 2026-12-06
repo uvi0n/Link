@@ -1,4 +1,4 @@
-
+﻿
 using System;
 using System.IO;
 using System.Linq;
@@ -14,6 +14,25 @@ using System.Threading.Tasks;
 using System.Windows.Media.Imaging;
 
 namespace LinkApp {
+sealed class AdaptivePicture {
+  readonly int maximum;
+  readonly bool enabled;
+  int over, healthy;
+  long lastStep;
+  public int Level {get;private set;}
+  public AdaptivePicture(int selected,bool enabled){this.enabled=enabled;maximum=Level=selected;}
+  public bool Observe(int target,int activeMs,int writeMs,long now){
+    if(!enabled)return false;
+    bool overload=activeMs>target+target/4||writeMs>Math.Max(40,target/2);
+    bool headroom=activeMs<target*3/4&&writeMs<Math.Min(30,target/3);
+    if(overload){over++;healthy=0;}
+    else if(headroom){healthy++;over=0;}
+    else{over=healthy=0;}
+    if(Level>0&&over>=3&&now-lastStep>=1200){Level--;lastStep=now;over=healthy=0;return true;}
+    if(Level<maximum&&healthy>=24&&now-lastStep>=8000){Level++;lastStep=now;over=healthy=0;return true;}
+    return false;
+  }
+}
 static class RemoteIo {
   [DllImport("msvcrt.dll",CallingConvention=CallingConvention.Cdecl)]
   static extern int memcmp([In] byte[] a,[In] byte[] b,UIntPtr count);
@@ -200,7 +219,13 @@ static class RemoteIo {
     }
   }
   public static bool HostPacket(int verdict,byte kind,int count){return (kind==Wire.Pulse&&count==0)||(verdict==2&&kind==Wire.Input&&count==5);}
-  public static void Serve(SslStream s,Rectangle bounds,int verdict,int preset,CancellationToken cancel,Action onDone){
+  static Capture NewCapture(Rectangle bounds,int preset){
+    int maxW=preset==0?960:preset==1?1280:1600,maxH=preset==0?540:preset==1?720:900;
+    if(preset==3){var lim=NativeFrameLimit(bounds);maxW=lim.Width;maxH=lim.Height;}
+    int quality=preset==0?55:preset==1?68:preset==3?87:82;
+    return new Capture(bounds,maxW,maxH,quality,preset==3);
+  }
+  public static void Serve(SslStream s,Rectangle bounds,int verdict,int preset,CancellationToken cancel,Action onDone,bool adaptive=false){
     bool allowAudio=(verdict&Wire.AudioGrant)!=0;
     int control=Wire.ControlGrant(verdict);
     var read=Task.Run(()=>{
@@ -220,23 +245,35 @@ static class RemoteIo {
       }
     });
     try{
-      int maxW=preset==0?960:preset==1?1280:1600,maxH=preset==0?540:preset==1?720:900;
-      if(preset==3){var lim=NativeFrameLimit(bounds);maxW=lim.Width;maxH=lim.Height;}
-      int quality=preset==0?55:preset==1?68:preset==3?87:82;
-      using(var playback=new LinkAudio.PlaybackCapture())
-      using(var cap=new Capture(bounds,maxW,maxH,quality,preset==3)){
+      var picture=new AdaptivePicture(preset,adaptive);
+      var lifetime=Stopwatch.StartNew();
+      using(var playback=new LinkAudio.PlaybackCapture()){
+        Capture cap=NewCapture(bounds,picture.Level);
+        try{
         bool audio=allowAudio&&playback.Start(true,true,()=>new LinkAudio.WasapiRenderTap());
         var pcm=audio?new byte[LinkAudio.Blocks.Frame]:null;
         var heartbeat=Stopwatch.StartNew();int idle=0,lastFrameBytes=0;
         while(!cancel.IsCancellationRequested&&!read.IsCompleted){
           var start=Stopwatch.StartNew();
           int count;var frame=cap.Next(out count);
-          if(frame!=null){Wire.Write(s,Wire.Frame,frame,count);heartbeat.Restart();idle=0;lastFrameBytes=count;}
+          int writeMs=0;
+          if(frame!=null){
+            int beforeWrite=(int)start.ElapsedMilliseconds;
+            Wire.Write(s,Wire.Frame,frame,count);
+            writeMs=(int)start.ElapsedMilliseconds-beforeWrite;
+            heartbeat.Restart();idle=0;lastFrameBytes=count;
+          }
           else{
             idle++;
             if(heartbeat.ElapsedMilliseconds>=1100){Wire.Write(s,Wire.Pulse,null,0);heartbeat.Restart();}
           }
-          int period=CapturePeriodMilliseconds(preset,idle,lastFrameBytes);
+          int period=CapturePeriodMilliseconds(picture.Level,idle,lastFrameBytes);
+          if(frame!=null&&picture.Observe(period,(int)start.ElapsedMilliseconds,writeMs,lifetime.ElapsedMilliseconds)&&
+             !cancel.IsCancellationRequested&&!read.IsCompleted){
+            cap.Dispose();cap=null;
+            cap=NewCapture(bounds,picture.Level);
+            lastFrameBytes=0;
+          }
           if(!audio)cancel.WaitHandle.WaitOne(Math.Max(1,period-(int)start.ElapsedMilliseconds));
           else while(!cancel.IsCancellationRequested&&!read.IsCompleted){
             for(int i=0;i<3&&playback.TryTake(pcm)&&!cancel.IsCancellationRequested;i++)Wire.Write(s,Wire.Audio,pcm,pcm.Length);
@@ -245,6 +282,7 @@ static class RemoteIo {
             cancel.WaitHandle.WaitOne(Math.Min(10,remaining));
           }
         }
+        }finally{if(cap!=null)cap.Dispose();}
       }
     }finally{
       onDone();
