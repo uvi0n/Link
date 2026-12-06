@@ -27,6 +27,7 @@ class Rendezvous:
         self.slots = {}
         self.used = {}
         self.clients = 0
+        self.pace = None
 
     async def accept(self, reader, writer):
         self.clients += 1
@@ -92,6 +93,8 @@ class Rendezvous:
                 if not data or len(data) > remaining:
                     return
                 remaining -= len(data)
+                if self.pace is not None:
+                    await self.pace(len(data))
                 dst.write(data)
                 await asyncio.wait_for(dst.drain(), self.idle)
 

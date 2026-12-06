@@ -21,7 +21,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Link")]
 [assembly: AssemblyProduct("Link")]
-[assembly: AssemblyVersion("0.1.7.0")]
+[assembly: AssemblyVersion("0.1.8.0")]
 
 namespace LinkApp {
 sealed class NetworkChoice {
@@ -84,6 +84,21 @@ sealed class NetworkChoice {
 }
 static class App {
   [STAThread] static int Main(string[] args){
+    AppDomain.CurrentDomain.AssemblyResolve+=ResolveBundledAudio;
+    return Start(args);
+  }
+  static Assembly ResolveBundledAudio(object sender,ResolveEventArgs args){
+    string name=new AssemblyName(args.Name).Name;
+    if(name!="NAudio.Core"&&name!="NAudio.Wasapi")return null;
+    foreach(var loaded in AppDomain.CurrentDomain.GetAssemblies())if(loaded.FullName==args.Name)return loaded;
+    using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("Link."+name+".dll")){
+      if(s==null)return null;
+      var bytes=new byte[(int)s.Length];Wire.ReadAll(s,bytes,0,bytes.Length);
+      return Assembly.Load(bytes);
+    }
+  }
+  [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+  static int Start(string[] args){
     var exe=Assembly.GetExecutingAssembly().Location;
     var root=Path.GetDirectoryName(exe);
     if((args.Length==2||args.Length==3)&&args[0]=="--apply-link-update"){
@@ -95,6 +110,13 @@ static class App {
       catch(Exception e){File.WriteAllText(args[1],e.ToString());return 2;}
     }
     if(args.Length==1&&args[0]=="--update-apply-test")return LinkUpdate.StartPending(root,true,false)?0:6;
+    if(args.Length==1&&args[0]=="--check-bundled-audio"){
+      foreach(var name in new[]{"NAudio.Core","NAudio.Wasapi"}){
+        var a=Assembly.Load(name);
+        if(a==null||!String.IsNullOrEmpty(a.Location))return 9;
+      }
+      return 0;
+    }
     if(args.Length==2&&args[0]=="--ui-preview"){
       try{var item=new Dashboard();item.RenderPreviews(args[1]);item.Close();return 0;}
       catch(Exception e){File.WriteAllText(Path.Combine(args[1],"ui-preview-error.txt"),e.ToString());return 2;}
@@ -217,7 +239,7 @@ sealed partial class Dashboard:Window {
       connectionMode.SelectedIndex=1;
     }
     SetShareOptions(false);
-    if(shareOptions.Visibility!=Visibility.Collapsed||System.Windows.Automation.AutomationProperties.GetName(hostGo)!=(relayEndpoint==null?"Создать приглашение":"Создать код для интернет-теста"))
+    if(shareOptions.Visibility!=Visibility.Collapsed||System.Windows.Automation.AutomationProperties.GetName(hostGo)!=(relayEndpoint==null?"Создать приглашение":"Создать код для интернет-режима"))
       throw new IOException("Default invite controls are not simplified or accessible.");
     shareSettings.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     if(shareOptions.Visibility!=Visibility.Visible)throw new IOException("Share settings cannot be opened.");
@@ -335,7 +357,7 @@ sealed partial class Dashboard:Window {
   FrameworkElement LocalHint(){
     var symbol=MakeIcon("shield",15);symbol.Margin=new Thickness(0,1,7,0);symbol.VerticalAlignment=VerticalAlignment.Top;
     var description=Text(relayEndpoint==null?"Только локальная сеть или частный VPN. Сеанс начинается после подтверждения.":
-      "Локальная сеть, частный VPN или закрытый интернет-тест. Сеанс начинается после подтверждения.",12,dim);
+      "Локальная сеть, частный VPN или закрытый интернет-режим. Сеанс начинается после подтверждения.",12,dim);
     description.Margin=new Thickness(0);
     var line=new DockPanel{Margin=new Thickness(0,0,0,2)};
     DockPanel.SetDock(symbol,Dock.Left);line.Children.Add(symbol);line.Children.Add(description);
@@ -404,7 +426,7 @@ sealed partial class Dashboard:Window {
     connectionMode=Selection("Тип подключения");
     connectionMode.Items.Add("Локальная сеть или частный VPN");
     if(relayEndpoint!=null){
-      connectionMode.Items.Add("Через интернет (тест)");
+      connectionMode.Items.Add("Через интернет");
       int spot=share.Children.IndexOf(hostGo);
       share.Children.Insert(spot,Text("Тип подключения",12,dim));share.Children.Insert(spot+1,connectionMode);
     }
@@ -516,7 +538,7 @@ sealed partial class Dashboard:Window {
     var internet=InternetSelected;
     localNetworkOptions.Visibility=internet?Visibility.Collapsed:Visibility.Visible;
     pilotHint.Visibility=internet?Visibility.Visible:Visibility.Collapsed;
-    LabelButton(hostGo,internet?"Создать код для интернет-теста":"Создать приглашение","screen");
+    LabelButton(hostGo,internet?"Создать код для интернет-режима":"Создать приглашение","screen");
     hostGo.IsEnabled=life==null&&(internet||network.SelectedIndex>=0);
   }
   void RefreshAddresses(){
@@ -581,9 +603,9 @@ sealed partial class Dashboard:Window {
       stopShortcut=window==IntPtr.Zero?null:ChooseStopShortcut(mods=>RegisterHotKey(window,HotId,mods,0x79));
       ownsHotkey=stopShortcut!=null;
       Topmost=true;Show(hostPage);
-      hostMode.Text=viaRelay?"Жду подключение через интернет-тест":"Жду подключение";
+      hostMode.Text=viaRelay?"Жду подключение через интернет":"Жду подключение";
       hostWarning.Text="Основной экран будет виден только после твоего подтверждения.";
-      inviteLabel.Text=viaRelay?"Одноразовый код интернет-теста":"Одноразовое приглашение";
+      inviteLabel.Text=viaRelay?"Одноразовый код для подключения":"Одноразовое приглашение";
       invitation.Text=made.Invite.Encode();
       LabelButton(shareCopy,"Копировать код","copy");Reveal(inviteLabel);Reveal(invitation);Reveal(shareCopy);Collapse(approval);
       expiry=DateTime.UtcNow.AddMinutes(5);
@@ -604,7 +626,7 @@ sealed partial class Dashboard:Window {
       if(!closing&&round==epoch)Reset(summary);
     }catch(Exception e){
       if(!closing&&round==epoch)Reset(host!=null?"Сеанс завершён: соединение разорвано.":
-        viaRelay?"Не удалось начать интернет-тест. Проверь подключение и настройки тестовой версии.":"Не удалось запустить Link: "+e.Message);
+        viaRelay?"Не удалось начать интернет-сеанс. Проверь интернет-соединение и повтори.":"Не удалось запустить Link: "+e.Message);
     }
   }
   int AskHost(int epoch,string address,CancellationToken cancel,bool viaRelay){
@@ -614,7 +636,7 @@ sealed partial class Dashboard:Window {
       decision=choice;ClearInvite();Collapse(hostClock);
       if(invitationClock!=null)invitationClock.Stop();
       hostMode.Text="Запрос на подключение";
-      hostWarning.Text=viaRelay?"Через интернет-тест предъявили код. Подтверди только если ждёшь этого человека.":
+      hostWarning.Text=viaRelay?"Через интернет предъявили код. Подтверди только если ждёшь этого человека.":
         "Устройство "+address+" предъявило код. Подтверди только если ждёшь этого человека.";
       audioApprove.IsChecked=false;
       audioApprove.Visibility=viaRelay?Visibility.Visible:Visibility.Collapsed;
@@ -649,7 +671,7 @@ sealed partial class Dashboard:Window {
     try{invite=Invitation.Parse(code.Text);}
     catch(FormatException e){status.Text=e.Message;return;}
     if(invite.RelayTicket!=null&&relayEndpoint==null){
-      status.Text="Это код интернет-теста. Для него нужна настроенная тестовая версия Link на обоих ПК.";
+      status.Text="Для этого кода нужна версия Link с интернет-режимом на обоих ПК.";
       return;
     }
     code.Clear();

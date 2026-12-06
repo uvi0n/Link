@@ -132,6 +132,14 @@ static class RemoteIo {
       if(size>Wire.MaxFrame&&emergency!=null)size=Encode(bitmap,emergency);
       if(size>Wire.MaxFrame&&compact!=null)size=Encode(bitmap,compact);
       if(size>Wire.MaxFrame&&lastResort!=null)size=Encode(bitmap,lastResort);
+      if(size>Wire.MaxFrame&&compact!=null){
+        double scale=Math.Min(1,Math.Min(1600.0/bitmap.Width,900.0/bitmap.Height));
+        using(var smaller=new Bitmap(bitmap,Math.Max(1,(int)(bitmap.Width*scale)),Math.Max(1,(int)(bitmap.Height*scale)))){
+          size=Encode(smaller,primary);
+          if(size>Wire.MaxFrame)size=Encode(smaller,emergency);
+          if(size>Wire.MaxFrame)size=Encode(smaller,compact);
+        }
+      }
       if(size>Wire.MaxFrame)throw new IOException("Кадр слишком большой. Попробуй экономный режим.");
       return encoded.GetBuffer();
     }

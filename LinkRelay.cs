@@ -23,7 +23,7 @@ sealed class LinkRelayEndpoint {
   public static LinkRelayEndpoint TryLoad(){
     var root=Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
     var file=new FileInfo(Path.Combine(root,"link-relay.conf"));
-    if(!file.Exists)return null;
+    if(!file.Exists)return new LinkRelayEndpoint{Hostname="83.143.112.233",Port=38444,pin=Hex("28e8a17f67d646d1f193b01810a622f44345610a2106a880aa45fb9d8ec0a5fe"),admission=new byte[32]};
     if(file.Length>450)throw new IOException("Некорректная конфигурация интернет-режима.");
     var config=File.ReadAllLines(file.FullName);
     int port;
@@ -89,8 +89,8 @@ sealed class RelayHost : ISessionHost {
           }
           int verdict=approve("через интернет");
           if(stop.IsCancellationRequested)return;
-          Wire.Write(inner,Wire.Verdict,new byte[]{(byte)verdict},1);
           if(!Wire.ValidGrant(verdict,true))throw new IOException("Недопустимый режим сеанса.");
+          Wire.Write(inner,Wire.Verdict,new byte[]{(byte)verdict},1);
           if(verdict!=0){
             inner.ReadTimeout=8000;inner.WriteTimeout=8000;
             using(var cap=CancellationTokenSource.CreateLinkedTokenSource(stop.Token)){
