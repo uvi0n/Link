@@ -17,7 +17,7 @@ using System.Diagnostics;
 namespace LinkApp {
 sealed class Invitation {
   public const int NonceLength=24;
-  public IPAddress Address; public int Port; public byte[] Pin,Secret;
+  public IPAddress Address; public int Port; public byte[] Pin,Secret,RelayTicket;
   public static bool Private(IPAddress a){
     if(a==null||a.AddressFamily!=AddressFamily.InterNetwork)return false;
     var b=a.GetAddressBytes();
@@ -26,12 +26,26 @@ sealed class Invitation {
   }
   public static bool Allowed(IPAddress a,bool loopback){return Private(a)||(loopback&&IPAddress.Loopback.Equals(a));}
   public string Encode(){
+    if(RelayTicket!=null){
+      byte[] rb=new byte[88];
+      Buffer.BlockCopy(RelayTicket,0,rb,0,32);
+      Buffer.BlockCopy(Pin,0,rb,32,32);
+      Buffer.BlockCopy(Secret,0,rb,64,NonceLength);
+      return "link2."+Convert.ToBase64String(rb).TrimEnd('=').Replace('+','-').Replace('/','_');
+    }
     byte[] b=new byte[62];Buffer.BlockCopy(Address.GetAddressBytes(),0,b,0,4);b[4]=(byte)(Port>>8);b[5]=(byte)Port;
     Buffer.BlockCopy(Pin,0,b,6,32);Buffer.BlockCopy(Secret,0,b,38,NonceLength);
     return "linc1."+Convert.ToBase64String(b).TrimEnd('=').Replace('+','-').Replace('/','_');
   }
   public static Invitation Parse(string text,bool test=false){
     string s=(text??"").Trim();
+    if(s.Length==124&&s.StartsWith("link2.",StringComparison.Ordinal)){
+      var rr=Convert.FromBase64String(s.Substring(6).Replace('-','+').Replace('_','/')+"==");
+      if(rr.Length!=88)throw new FormatException("Неверный размер интернет-приглашения.");
+      var other=new Invitation{RelayTicket=rr.Take(32).ToArray(),Pin=rr.Skip(32).Take(32).ToArray(),Secret=rr.Skip(64).ToArray()};
+      if(other.Encode()!=s)throw new FormatException("Неверная кодировка приглашения.");
+      return other;
+    }
     if(s.Length!=89||!s.StartsWith("linc1.",StringComparison.Ordinal))throw new FormatException("Неверный формат приглашения.");
     string code=s.Substring(6);
     foreach(char c in code)if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'))throw new FormatException("Неверный формат приглашения.");
@@ -89,22 +103,29 @@ static class Wire {
     }finally{Array.Clear(offered,0,offered.Length);}
   }
   public static void Config(TcpClient c){c.NoDelay=true;c.ReceiveTimeout=9000;c.SendTimeout=9000;}
-  public static SslStream Client(TcpClient c,Invitation invite){
-    var s=new SslStream(c.GetStream(),false,(sender,cert,chain,errors)=>{
+  public static SslStream Client(TcpClient c,Invitation invite){return Client(c.GetStream(),invite);}
+  public static SslStream Client(Stream transport,Invitation invite){
+    var s=new SslStream(transport,false,(sender,cert,chain,errors)=>{
       return cert!=null&&Invitation.Same(invite.Pin,Invitation.Hash(cert.GetRawCertData()));
     });
     try{s.ReadTimeout=9000;s.WriteTimeout=9000;s.AuthenticateAsClient("Linc session",null,SslProtocols.Tls12,false);
       if(!s.IsEncrypted||!s.IsSigned)throw new AuthenticationException();return s;}
     catch{s.Dispose();throw;}
   }
-  public static SslStream Server(TcpClient c,X509Certificate2 cert){
-    var s=new SslStream(c.GetStream(),false);
+  public static SslStream Server(TcpClient c,X509Certificate2 cert){return Server(c.GetStream(),cert);}
+  public static SslStream Server(Stream transport,X509Certificate2 cert){
+    var s=new SslStream(transport,false);
     try{s.ReadTimeout=7000;s.WriteTimeout=7000;s.AuthenticateAsServer(cert,false,SslProtocols.Tls12,false);
       if(!s.IsEncrypted||!s.IsSigned)throw new AuthenticationException();return s;}
     catch{s.Dispose();throw;}
   }
 }
-sealed class Host : IDisposable {
+interface ISessionHost : IDisposable {
+  Invitation Invite {get;}
+  void Stop();
+  void Run(Func<string,int> approve,Action<int,SslStream,CancellationToken> session);
+}
+sealed class Host : ISessionHost {
   readonly TcpListener listen; readonly X509Certificate2 cert;
   readonly CancellationTokenSource stop=new CancellationTokenSource();
   readonly object gate=new object();
@@ -170,11 +191,15 @@ sealed class Host : IDisposable {
 sealed class Guest : IDisposable {
   readonly TcpClient c=new TcpClient(AddressFamily.InterNetwork);
   public SslStream Stream {get;private set;}
-  public int Connect(Invitation invite,CancellationToken cancel){
+  public int Connect(Invitation invite,CancellationToken cancel,LinkRelayEndpoint endpoint=null){
     using(cancel.Register(()=>c.Close())){
+      if(invite.RelayTicket!=null){
+        if(endpoint==null)throw new IOException("Интернет-режим недоступен в этой сборке.");
+        Stream=Wire.Client(endpoint.Open(c,(byte)'G',invite.RelayTicket,cancel),invite);
+      }else{
       var job=c.BeginConnect(invite.Address,invite.Port,null,null);
       using(var wait=job.AsyncWaitHandle){if(!wait.WaitOne(6500))throw new TimeoutException("ПК не ответил.");}
-      c.EndConnect(job);Wire.Config(c);Stream=Wire.Client(c,invite);
+      c.EndConnect(job);Wire.Config(c);Stream=Wire.Client(c,invite);}
       Wire.Write(Stream,Wire.Hello,invite.Secret,invite.Secret.Length);
       Array.Clear(invite.Secret,0,invite.Secret.Length);
       Stream.ReadTimeout=52000;
