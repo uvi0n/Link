@@ -1,0 +1,27 @@
+name: Link macOS preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, macos/link-preview]
+    paths: ['macos/**', '.github/workflows/link-macos.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash macos/build.sh "$RUNNER_TEMP/link-preview"
+      - name: Test pinned TLS viewer on loopback
+        run: |
+          xcrun swiftc -target "$(uname -m)-apple-macosx13.0" macos/Viewer.swift macos/ViewerTest.swift -o "$RUNNER_TEMP/link-test"
+          python3 macos/test_fixture.py "$RUNNER_TEMP/link-test"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Link-macOS-universal-preview
+          path: ${{ runner.temp }}/link-preview/Link-macOS-universal-preview.zip
+          if-no-files-found: error
