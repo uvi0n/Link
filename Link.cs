@@ -21,7 +21,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Link")]
 [assembly: AssemblyProduct("Link")]
-[assembly: AssemblyVersion("0.1.9.0")]
+[assembly: AssemblyVersion("0.1.10.0")]
 
 namespace LinkApp {
 sealed class NetworkChoice {
@@ -679,7 +679,37 @@ sealed partial class Dashboard:Window {
     networkHint.Text=choices.Length>0?"Выбери сеть, которая доступна обоим ПК.":
       "Подключись к Wi-Fi, Ethernet или частному VPN и обнови список.";
   }
+  [StructLayout(LayoutKind.Sequential)] internal struct ResizeRect { public int Left,Top,Right,Bottom; }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out ResizeRect rect);
+  [DllImport("user32.dll")] static extern IntPtr DefWindowProc(IntPtr h,int msg,IntPtr wp,IntPtr lp);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h,int attribute,out ResizeRect rect,int size);
+
+  // Expand diagonal grips only; leave native buttons, the middle of every edge, and caption dragging intact.
+  internal static int CornerHit(int native,int x,int y,ResizeRect outer,ResizeRect frame,int reach,bool enabled){
+    if(!enabled||(native!=1&&native!=10&&native!=11&&native!=12&&native!=15))return 0;
+    if(x<outer.Left||x>=outer.Right||y<outer.Top||y>=outer.Bottom)return 0;
+    bool left=x<frame.Left+reach,right=x>=frame.Right-reach,top=y<frame.Top+reach,bottom=y>=frame.Bottom-reach;
+    if(left&&top)return 13;
+    if(right&&top)return 14;
+    if(left&&bottom)return 16;
+    if(right&&bottom)return 17;
+    return 0;
+  }
   IntPtr WinProc(IntPtr h,int msg,IntPtr wp,IntPtr lp,ref bool handled){
+    if(msg==0x0084&&WindowState==WindowState.Normal&&
+       (ResizeMode==ResizeMode.CanResize||ResizeMode==ResizeMode.CanResizeWithGrip)&&watchPage.Visibility!=Visibility.Visible){
+      ResizeRect outer,frame;
+      if(GetWindowRect(h,out outer)){
+        if(DwmGetWindowAttribute(h,9,out frame,Marshal.SizeOf(typeof(ResizeRect)))!=0||frame.Right<=frame.Left||frame.Bottom<=frame.Top)frame=outer;
+        var source=HwndSource.FromHwnd(h);
+        var transform=source!=null&&source.CompositionTarget!=null?source.CompositionTarget.TransformToDevice:Matrix.Identity;
+        int reach=(int)Math.Ceiling(12*transform.M11);
+        long packed=lp.ToInt64();
+        int hit=CornerHit(DefWindowProc(h,msg,wp,lp).ToInt32(),(short)packed,(short)(packed>>16),outer,frame,reach,true);
+        if(hit!=0){handled=true;return new IntPtr(hit);}
+      }
+    }
+
     if(msg==0x0312&&wp.ToInt32()==HotId){handled=true;Reset("Доступ остановлен локально.");}
     return IntPtr.Zero;
   }

@@ -1,4 +1,4 @@
-﻿
+
 using System;
 using System.IO;
 using System.Drawing;
@@ -93,7 +93,19 @@ static class Tests {
     Require(LatestPicture.Summary(true,12,320,180,1).Contains("TCP до сервера Link")&&
       LatestPicture.Summary(false,null,0,0,0).Contains("TCP до ПК: —"),"RTT exposes true scope and missing data");
   }
+  static void WindowCorners(){
+    var outer=new Dashboard.ResizeRect{Left=-607,Top=-107,Right=8,Bottom=408};
+    var frame=new Dashboard.ResizeRect{Left=-600,Top=-100,Right=0,Bottom=400};
+    Require(Dashboard.CornerHit(1,-589,-89,outer,frame,12,true)==13,"larger top-left corner at negative screen coordinates");
+    Require(Dashboard.CornerHit(12,-5,-99,outer,frame,12,true)==14,"larger top-right corner");
+    Require(Dashboard.CornerHit(15,-601,401,outer,frame,12,true)==16,"larger bottom-left corner covers the native invisible edge");
+    Require(Dashboard.CornerHit(1,-12,388,outer,frame,12,true)==17,"larger bottom-right corner");
+    Require(Dashboard.CornerHit(1,-13,388,outer,frame,12,true)==0&&Dashboard.CornerHit(1,-13,388,outer,frame,18,true)==17,"DPI-scaled grip and exact limit");
+    Require(Dashboard.CornerHit(2,-598,-90,outer,frame,12,true)==0&&Dashboard.CornerHit(20,-2,-90,outer,frame,12,true)==0&&Dashboard.CornerHit(9,-25,-90,outer,frame,12,true)==0,"native caption and caption buttons are untouched");
+    Require(Dashboard.CornerHit(1,-2,397,outer,frame,12,false)==0&&Dashboard.CornerHit(15,8,398,outer,frame,12,true)==0&&Dashboard.CornerHit(10,-602,25,outer,frame,12,true)==0,"viewer/maximized, exterior and straight edges are untouched");
+  }
   public static void Run(){
+    WindowCorners();
     AdaptiveVideoDiagnostics();
     UpdateFeed();
     NetworkChoices();
