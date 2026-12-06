@@ -12,3 +12,9 @@
 !/LinkUpdate.cs
 !/UpdatePanel.cs
 !/Sign-Update.ps1
+!/macos/
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/link-macos.yml
