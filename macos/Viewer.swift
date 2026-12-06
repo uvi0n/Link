@@ -71,7 +71,7 @@ final class Viewer {
             guard let self, !self.ended else { return }
             switch state {
             case .ready: self.handshake(invite.secret)
-            case .failed(let error):
+            case .failed(let error), .waiting(let error):
                 if case .tls(_) = error { self.finish("Не удалось подтвердить безопасность соединения.") }
                 else { self.finish("Не удалось подключиться к ПК. Проверьте сеть и код.") }
             default: break
@@ -118,7 +118,10 @@ final class Viewer {
 
     private func handshake(_ secret: Data) {
         connection.stateUpdateHandler = { [weak self] state in
-            if case .failed = state { self?.finish("Соединение с ПК прервано.") }
+            switch state {
+            case .failed, .waiting: self?.finish("Соединение с ПК прервано.")
+            default: break
+            }
         }
         timeout(52, "На ПК не подтвердили показ экрана вовремя.")
         send(Data([1, 0, 0, 0, 24]) + secret)

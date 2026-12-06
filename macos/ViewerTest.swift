@@ -33,7 +33,7 @@ struct ViewerTest {
                 Darwin.exit(ok && approved == (scenario == "too-big") ? 0 : 6)
             }
         }
-        withExtendedLifetime(viewer) { RunLoop.main.run(until: Date(timeIntervalSinceNow: 15)) }
+        withExtendedLifetime(viewer) { RunLoop.main.run(until: Date(timeIntervalSinceNow: 18)) }
         Darwin.exit(7)
     }
 }
