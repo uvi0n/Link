@@ -23,6 +23,7 @@ static class RemoteIo {
   }
   [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
   [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h,IntPtr dc);
+  [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dest,int x,int y,int w,int h,IntPtr source,int sx,int sy,int rop);
   [DllImport("gdi32.dll")] static extern bool StretchBlt(IntPtr dest,int x,int y,int w,int h,IntPtr source,int sx,int sy,int sw,int sh,int rop);
   [DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr dc,int mode);
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
@@ -97,6 +98,34 @@ static class RemoteIo {
       keys.Clear();
     }
   }
+  internal static int CapturePeriodMilliseconds(int preset,int idle,int lastFrameBytes){
+    // Back off on still screens without making the first desktop change wait 220 ms.
+    if(idle>=8)return preset==0?180:125;
+    // Keep the previous cadence for heavy frames instead of increasing peak bandwidth.
+    return preset==0?100:lastFrameBytes>128*1024?83:67;
+  }
+  internal sealed class BoundedJpeg:IDisposable {
+    readonly ImageCodecInfo codec=ImageCodecInfo.GetImageEncoders().First(x=>x.FormatID==ImageFormat.Jpeg.Guid);
+    readonly MemoryStream encoded=new MemoryStream(128*1024);
+    readonly EncoderParameters primary, fallback, emergency;
+    static EncoderParameters At(int quality){
+      var p=new EncoderParameters(1);p.Param[0]=new EncoderParameter(Encoder.Quality,(long)quality);return p;
+    }
+    public BoundedJpeg(int quality){
+      primary=At(quality);fallback=At(quality>68?68:50);emergency=quality>68?At(50):null;
+    }
+    int Encode(Bitmap bitmap,EncoderParameters quality){
+      encoded.Position=0;encoded.SetLength(0);bitmap.Save(encoded,codec,quality);return checked((int)encoded.Length);
+    }
+    public byte[] Encode(Bitmap bitmap,out int size){
+      size=Encode(bitmap,primary);
+      if(size>Wire.MaxFrame)size=Encode(bitmap,fallback);
+      if(size>Wire.MaxFrame&&emergency!=null)size=Encode(bitmap,emergency);
+      if(size>Wire.MaxFrame)throw new IOException("Кадр слишком большой. Попробуй экономный режим.");
+      return encoded.GetBuffer();
+    }
+    public void Dispose(){encoded.Dispose();primary.Dispose();fallback.Dispose();if(emergency!=null)emergency.Dispose();}
+  }
   sealed class Capture:IDisposable {
     readonly Rectangle bounds;
     readonly Bitmap bitmap;
@@ -104,16 +133,17 @@ static class RemoteIo {
     byte[] pixels,former;
     bool previousFrame;
     readonly IntPtr source;
-    readonly MemoryStream encoded=new MemoryStream(128*1024);
-    readonly EncoderParameters parameters=new EncoderParameters(1);
-    readonly ImageCodecInfo jpeg=ImageCodecInfo.GetImageEncoders().First(x=>x.FormatID==ImageFormat.Jpeg.Guid);
+    readonly BoundedJpeg encoder;
+    readonly bool nativeSize;
     public Capture(Rectangle r,int maxWidth,int maxHeight,int quality){
       bounds=r;
       double scale=Math.Min(1,Math.Min((double)maxWidth/r.Width,(double)maxHeight/r.Height));
       bitmap=new Bitmap(Math.Max(1,(int)(r.Width*scale)),Math.Max(1,(int)(r.Height*scale)),PixelFormat.Format24bppRgb);
       target=Graphics.FromImage(bitmap);
       pixels=new byte[bitmap.Width*3*bitmap.Height];former=new byte[pixels.Length];
-      parameters.Param[0]=new EncoderParameter(Encoder.Quality,(long)quality);
+      encoder=new BoundedJpeg(quality);
+      nativeSize=bitmap.Width==r.Width&&bitmap.Height==r.Height;
+
       source=GetDC(IntPtr.Zero);
       if(source==IntPtr.Zero){Dispose();throw new IOException("Экран недоступен.");}
     }
@@ -121,8 +151,14 @@ static class RemoteIo {
       size=0;
       var h=target.GetHdc();
       try{
-        SetStretchBltMode(h,4);
-        if(!StretchBlt(h,0,0,bitmap.Width,bitmap.Height,source,bounds.X,bounds.Y,bounds.Width,bounds.Height,0x00cc0020))throw new IOException("Экран недоступен.");
+        const int srccopy=0x00cc0020;
+        bool copied;
+        if(nativeSize)copied=BitBlt(h,0,0,bitmap.Width,bitmap.Height,source,bounds.X,bounds.Y,srccopy);
+        else{
+          SetStretchBltMode(h,4);
+          copied=StretchBlt(h,0,0,bitmap.Width,bitmap.Height,source,bounds.X,bounds.Y,bounds.Width,bounds.Height,srccopy);
+        }
+        if(!copied)throw new IOException("Экран недоступен.");
       }finally{target.ReleaseHdc(h);}
       var p=bitmap.LockBits(new Rectangle(0,0,bitmap.Width,bitmap.Height),ImageLockMode.ReadOnly,PixelFormat.Format24bppRgb);
       try{
@@ -135,15 +171,13 @@ static class RemoteIo {
       }
       finally{bitmap.UnlockBits(p);}
       if(previousFrame&&SamePixels(former,pixels))return null;
-      encoded.Position=0;encoded.SetLength(0);
-      bitmap.Save(encoded,jpeg,parameters);
-      if(encoded.Length>Wire.MaxFrame)throw new IOException("Кадр слишком большой. Попробуй экономный режим.");
-      var swap=former;former=pixels;pixels=swap;previousFrame=true;size=(int)encoded.Length;
-      return encoded.GetBuffer();
+      var frame=encoder.Encode(bitmap,out size);
+      var swap=former;former=pixels;pixels=swap;previousFrame=true;
+      return frame;
     }
     public void Dispose(){
       if(source!=IntPtr.Zero)ReleaseDC(IntPtr.Zero,source);
-      encoded.Dispose();parameters.Dispose();target.Dispose();bitmap.Dispose();
+      encoder.Dispose();target.Dispose();bitmap.Dispose();
     }
   }
   public static bool HostPacket(int verdict,byte kind,int count){return (kind==Wire.Pulse&&count==0)||(verdict==2&&kind==Wire.Input&&count==5);}
@@ -166,18 +200,18 @@ static class RemoteIo {
     });
     try{
       int maxW=preset==0?960:preset==1?1280:1600,maxH=preset==0?540:preset==1?720:900;
-      int delay=preset==0?100:83, quality=preset==0?55:preset==1?68:76;
+      int quality=preset==0?55:preset==1?68:82;
       using(var cap=new Capture(bounds,maxW,maxH,quality)){
-        var heartbeat=Stopwatch.StartNew();int idle=0;
+        var heartbeat=Stopwatch.StartNew();int idle=0,lastFrameBytes=0;
         while(!cancel.IsCancellationRequested&&!read.IsCompleted){
           var start=Stopwatch.StartNew();
           int count;var frame=cap.Next(out count);
-          if(frame!=null){Wire.Write(s,Wire.Frame,frame,count);heartbeat.Restart();idle=0;}
+          if(frame!=null){Wire.Write(s,Wire.Frame,frame,count);heartbeat.Restart();idle=0;lastFrameBytes=count;}
           else{
             idle++;
             if(heartbeat.ElapsedMilliseconds>=1100){Wire.Write(s,Wire.Pulse,null,0);heartbeat.Restart();}
           }
-          cancel.WaitHandle.WaitOne(Math.Max(1,(idle>=8?220:delay)-(int)start.ElapsedMilliseconds));
+          cancel.WaitHandle.WaitOne(Math.Max(1,CapturePeriodMilliseconds(preset,idle,lastFrameBytes)-(int)start.ElapsedMilliseconds));
         }
       }
     }finally{
