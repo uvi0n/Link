@@ -2,11 +2,11 @@
 
 Удалённая помощь для Windows 10/11 x64. **Первая версия, для доверенной локальной сети или уже настроенной частной VPN.**
 
-[![Скачать Link (Windows 10 / 11 · 64 бита)](branding/download-windows.svg)](https://github.com/uvi0n/Link/releases/latest/download/Link-Windows-x64.zip)
+[![Скачать Link (Windows 10 / 11 · 64 бита)](branding/download-windows.svg)](https://github.com/uvi0n/Link/releases/latest/download/Link-Windows-x64.zip) [![Скачать Link для Mac (macOS 13+ · Просмотр)](branding/download-macos.svg)](https://github.com/uvi0n/Link/releases/download/macos-v0.1.0-preview/Link-macOS-universal-preview.zip)
 
 [Скачать ZIP напрямую](https://github.com/uvi0n/Link/releases/latest/download/Link-Windows-x64.zip) · [Все релизы](https://github.com/uvi0n/Link/releases)
 
-**macOS:** отдельный архив ещё не опубликован.
+**macOS (Preview):** macOS 13+, Apple Silicon и Intel. На Mac можно смотреть экран Windows в общей частной сети или частной VPN: на Windows создайте приглашение и подтвердите «Только просмотр». Mac пока не передаёт свой экран и не управляет Windows. Проверено соединение с тестовым узлом, не с двумя физическими компьютерами. Сборка не нотарифицирована Apple; Gatekeeper может заблокировать запуск. [Релиз Mac](https://github.com/uvi0n/Link/releases/tag/macos-v0.1.0-preview).
 
 ## Как подключиться
 
