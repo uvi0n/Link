@@ -179,7 +179,7 @@ final class Viewer {
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = info[kCGImagePropertyPixelWidth] as? Int,
               let h = info[kCGImagePropertyPixelHeight] as? Int,
-              (1...3840).contains(w), (1...2160).contains(h), w * h <= 3840 * 2160 else { return nil }
+              (1...1600).contains(w), (1...900).contains(h) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 

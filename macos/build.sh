@@ -16,5 +16,5 @@ done
 xcrun lipo -create "$OUTPUT/Link-arm64" "$OUTPUT/Link-x86_64" -output "$APP/Contents/MacOS/Link"
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
-xcrun lipo -verify_arch arm64 x86_64 "$APP/Contents/MacOS/Link"
+xcrun lipo "$APP/Contents/MacOS/Link" -verify_arch arm64 x86_64
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUTPUT/Link-macOS-universal-preview.zip"
