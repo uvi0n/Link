@@ -1,4 +1,4 @@
-﻿
+
 using System;
 using System.IO;
 using System.Linq;
@@ -21,7 +21,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Link")]
 [assembly: AssemblyProduct("Link")]
-[assembly: AssemblyVersion("0.1.8.0")]
+[assembly: AssemblyVersion("0.1.9.0")]
 
 namespace LinkApp {
 sealed class NetworkChoice {
@@ -118,7 +118,7 @@ static class App {
       return 0;
     }
     if(args.Length==2&&args[0]=="--ui-preview"){
-      try{var item=new Dashboard();item.RenderPreviews(args[1]);item.Close();return 0;}
+      try{Directory.CreateDirectory(args[1]);var item=new Dashboard(Path.Combine(args[1],"appearance-preview.txt"));item.RenderPreviews(args[1]);item.Close();return 0;}
       catch(Exception e){File.WriteAllText(Path.Combine(args[1],"ui-preview-error.txt"),e.ToString());return 2;}
     }
     if(args.Length==2&&args[0]=="--self-test"){
@@ -166,10 +166,13 @@ sealed partial class Dashboard:Window {
   readonly Brush ink=ColorAt("#ECF4FF"), dim=ColorAt("#9CAEC8"), muted=ColorAt("#182336"), teal=ColorAt("#99E9DE"), red=ColorAt("#FFB7B7");
   readonly Grid shell=new Grid();
   readonly ScrollViewer hostScroll, homeScroll;
+  readonly DockPanel homeFrame=new DockPanel();
+  Button internetSegment,lanSegment;
+  int activeTheme;
   readonly TextBlock status, inviteLabel, viewerStatus, hostMode, hostWarning, hostClock;
   readonly StackPanel basePage, hostPage, watchPage, approval;
   readonly TextBox code, invitation;
-  readonly ComboBox network, quality, connectionMode;
+  readonly ComboBox network, quality, connectionMode, appearance;
   readonly StackPanel localNetworkOptions;
   readonly TextBlock pilotHint;
   readonly LinkRelayEndpoint relayEndpoint;
@@ -198,12 +201,13 @@ sealed partial class Dashboard:Window {
 
   readonly string[] paletteKeys={"LinkWindow","LinkCard","LinkInputBg","LinkButtonBg","LinkBorder","LinkText","LinkDim","LinkAccent","LinkOnAccent","LinkStop","LinkSelected","LinkHover"};
   readonly string[][] palettes={
-    new[]{"#0D111B","#161D2B","#0F1521","#232E42","#35415A","#EFF4FF","#A6B3CD","#A4DBFF","#112135","#FFB9C1","#344E6C","#28FFFFFF"},
-    new[]{"#0B172C","#132742","#102039","#203D63","#36597F","#EEF6FF","#A5C0DE","#87DAFF","#11233B","#FFB9C1","#2C5276","#28FFFFFF"},
-    new[]{"#111312","#1A2320","#111A17","#263831","#436052","#F0F6F2","#ACBEB5","#97E5CB","#122822","#FFB9C1","#345749","#26FFFFFF"}
+    new[]{"#1B1C1E","#242527","#1B1C1E","#282A2D","#393B3E","#F1F2F4","#A5A9B0","#ACD597","#18241A","#FFB9C1","#35383B","#26FFFFFF"},
+    new[]{"#F5F6F4","#FFFFFF","#F5F7F5","#EBEEEB","#D5DAD5","#202623","#505A54","#467442","#FFFFFF","#FFB9C1","#DCE7DB","#1A000000"}
   };
-  static readonly string themeFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Linc","theme.txt");
+  static readonly string defaultThemeFile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Linc","appearance-v2.txt");
+  readonly string themeFile;
   void Palette(int mode){
+    activeTheme=mode;
     for(int i=0;i<paletteKeys.Length;i++){
       Brush b=ColorAt(palettes[mode][i]);b.Freeze();Resources[paletteKeys[i]]=b;
     }
@@ -212,7 +216,7 @@ sealed partial class Dashboard:Window {
   uint CaptionBrush(string key){return ColorRef(((SolidColorBrush)Resources[key]).Color);}
   int ApplyCaption(){
     if(window==IntPtr.Zero)return -1;
-    uint dark=SystemParameters.HighContrast?0u:1u;
+    uint dark=SystemParameters.HighContrast||activeTheme==1?0u:1u;
     DwmSetWindowAttribute(window,UseImmersiveDark,ref dark,sizeof(uint));
     uint caption=SystemParameters.HighContrast?UInt32.MaxValue:CaptionBrush("LinkCard");
     uint text=SystemParameters.HighContrast?UInt32.MaxValue:CaptionBrush("LinkText");
@@ -222,14 +226,14 @@ sealed partial class Dashboard:Window {
     DwmSetWindowAttribute(window,BorderColor,ref border,sizeof(uint));
     return result;
   }
-  static int PreferredTheme(){
+  int PreferredTheme(){
     try{
       var file=new FileInfo(themeFile);
-      if(file.Exists&&file.Length<8){int mode;if(Int32.TryParse(File.ReadAllText(themeFile),out mode)&&mode>=0&&mode<3)return mode;}
+      if(file.Exists&&file.Length<8){int mode;if(Int32.TryParse(File.ReadAllText(themeFile),out mode)&&mode>=0&&mode<2)return mode;}
     }catch(IOException){}catch(UnauthorizedAccessException){}
     return 0;
   }
-  static void StoreTheme(int mode){
+  void StoreTheme(int mode){
     try{Directory.CreateDirectory(Path.GetDirectoryName(themeFile));File.WriteAllText(themeFile,mode.ToString(System.Globalization.CultureInfo.InvariantCulture));}
     catch(IOException){}catch(UnauthorizedAccessException){}
   }
@@ -248,6 +252,11 @@ sealed partial class Dashboard:Window {
   }
   public void RenderPreviews(string dir){
     Directory.CreateDirectory(dir);
+    appearance.SelectedIndex=0;
+    appearance.SelectedIndex=1;
+    if(activeTheme!=1||PreferredTheme()!=1)throw new IOException("Light appearance did not persist.");
+    appearance.SelectedIndex=0;
+    if(activeTheme!=0||PreferredTheme()!=0)throw new IOException("Dark appearance did not persist.");
     network.Items.Clear();
     network.Items.Add(new NetworkChoice(IPAddress.Parse("192.168.10.24"),"Wi-Fi","",NetworkInterfaceType.Wireless80211,true));network.SelectedIndex=0;
     hostGo.IsEnabled=true;network.IsEnabled=true;
@@ -257,34 +266,36 @@ sealed partial class Dashboard:Window {
       if(!InternetSelected||localNetworkOptions.Visibility!=Visibility.Collapsed||
          pilotHint.Visibility!=Visibility.Visible||!hostGo.IsEnabled)
         throw new IOException("Internet pilot controls did not switch.");
-      connectionMode.SelectedIndex=0;
+      lanSegment.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
       if(InternetSelected||localNetworkOptions.Visibility!=Visibility.Visible||pilotHint.Visibility!=Visibility.Collapsed)
         throw new IOException("LAN fallback did not switch.");
-      connectionMode.SelectedIndex=1;
+      internetSegment.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     }
     SetShareOptions(false);
-    if(shareOptions.Visibility!=Visibility.Collapsed||System.Windows.Automation.AutomationProperties.GetName(hostGo)!=(relayEndpoint==null?"Создать приглашение":"Создать код для интернет-режима"))
+    if(shareOptions.Visibility!=Visibility.Collapsed||System.Windows.Automation.AutomationProperties.GetName(hostGo)!="Создать код")
       throw new IOException("Default invite controls are not simplified or accessible.");
     shareSettings.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     if(shareOptions.Visibility!=Visibility.Visible)throw new IOException("Share settings cannot be opened.");
+    if(palettes.Length!=2||((SolidColorBrush)ColorAt(palettes[0][7])).Color!=(Color)ColorConverter.ConvertFromString("#ACD597")||
+       ((SolidColorBrush)ColorAt(palettes[1][0])).Color.R<230)throw new IOException("Design theme fixtures changed.");
     SetShareOptions(false);
-    for(int j=0;j<3;j++){
+    for(int j=0;j<2;j++){
       Palette(j);
-      shell.Measure(new Size(920,640));
-      shell.Arrange(new Rect(0,0,920,640));shell.UpdateLayout();
+      shell.Measure(new Size(648,485));
+      shell.Arrange(new Rect(0,0,648,485));shell.UpdateLayout();
       network.ApplyTemplate();quality.ApplyTemplate();hostGo.ApplyTemplate();guestGo.ApplyTemplate();
       if(network.Template.FindName("Field",network)==null||quality.Template.FindName("PART_Popup",quality)==null||
          hostGo.Template.FindName("Surface",hostGo)==null||guestGo.Template.FindName("Outline",guestGo)==null)
         throw new IOException("Styled WPF template missing.");
-      var canvas=new RenderTargetBitmap(920,640,96,96,PixelFormats.Pbgra32);
+      var canvas=new RenderTargetBitmap(648,485,96,96,PixelFormats.Pbgra32);
       canvas.Render(shell);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(canvas));
       using(var stream=File.Create(Path.Combine(dir,"theme-"+j+".png")))encoder.Save(stream);
     }
     Palette(0);
     SetShareOptions(true);
-    shell.Measure(new Size(920,640));
-    shell.Arrange(new Rect(0,0,920,640));shell.UpdateLayout();
-    var settingsCanvas=new RenderTargetBitmap(920,640,96,96,PixelFormats.Pbgra32);
+    shell.Measure(new Size(648,640));
+    shell.Arrange(new Rect(0,0,648,640));shell.UpdateLayout();
+    var settingsCanvas=new RenderTargetBitmap(648,640,96,96,PixelFormats.Pbgra32);
     settingsCanvas.Render(shell);
     var settingsPng=new PngBitmapEncoder();settingsPng.Frames.Add(BitmapFrame.Create(settingsCanvas));
     using(var stream=File.Create(Path.Combine(dir,"share-settings.png")))settingsPng.Save(stream);
@@ -300,16 +311,17 @@ sealed partial class Dashboard:Window {
     narrowCanvas.Render(shell);
     var narrowPng=new PngBitmapEncoder();narrowPng.Frames.Add(BitmapFrame.Create(narrowCanvas));
     using(var stream=File.Create(Path.Combine(dir,"narrow.png")))narrowPng.Save(stream);
+    SetShareOptions(true);
     updateOpen.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     shell.Measure(new Size(580,375));shell.Arrange(new Rect(0,0,580,375));shell.UpdateLayout();
-    var toggle=VisualChild<CheckBox>(basePage);
+    var toggle=VisualChild<CheckBox>(shareOptions);
     if(toggle==null)throw new IOException("Missing update switch.");
     toggle.ApplyTemplate();
     if(toggle.Template.FindName("ToggleTrack",toggle)==null)
       throw new IOException("Update switch style missing.");
     new WindowInteropHelper(this).EnsureHandle();
     var captionChecks=new List<string>();
-    for(int j=0;j<3;j++){
+    for(int j=0;j<2;j++){
       Palette(j);
       int result=ApplyCaption();
       if(Environment.OSVersion.Version.Build>=22000&&result!=0)
@@ -319,14 +331,14 @@ sealed partial class Dashboard:Window {
     File.WriteAllLines(Path.Combine(dir,"caption.txt"),captionChecks);
     Palette(0);ApplyCaption();
     Show(hostPage);ClearInvite();Collapse(hostClock);hostMode.Text="Запрос на подключение"; hostWarning.Text="Проверь, что это тот человек, которого ты ждёшь.";Reveal(approval);
-    shell.Measure(new Size(920,640));shell.Arrange(new Rect(0,0,920,640));shell.UpdateLayout();
+    shell.Measure(new Size(648,485));shell.Arrange(new Rect(0,0,648,485));shell.UpdateLayout();
     controlApprove.ApplyTemplate();dismiss.ApplyTemplate();
     if(System.Windows.Automation.AutomationProperties.GetName(viewApprove)!="Только просмотр"||
        System.Windows.Automation.AutomationProperties.GetName(controlApprove)!="Разрешить управление")
       throw new IOException("Approval options not accessible.");
     if(controlApprove.Template.FindName("Surface",controlApprove)==null||dismiss.Template.FindName("Outline",dismiss)==null)
       throw new IOException("Approval buttons not styled.");
-    var confirm=new RenderTargetBitmap(920,640,96,96,PixelFormats.Pbgra32);confirm.Render(shell);
+    var confirm=new RenderTargetBitmap(648,485,96,96,PixelFormats.Pbgra32);confirm.Render(shell);
     var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(confirm));
     using(var stream=File.Create(Path.Combine(dir,"approval.png")))png.Save(stream);
     // Verify the visible controls without opening a network listener or a user window.
@@ -358,6 +370,12 @@ sealed partial class Dashboard:Window {
   static readonly Dictionary<string,Geometry> icons=BuildIcons();
   static Dictionary<string,Geometry> BuildIcons(){
     var data=new Dictionary<string,string>{
+      {"gear","M9,3 H15 L15.6,5.4 17.6,6.3 19.9,5.5 21.9,8.9 20.2,10.7 V13.3 L21.9,15.1 19.9,18.5 17.6,17.7 15.6,18.6 15,21 H9 L8.4,18.6 6.4,17.7 4.1,18.5 2.1,15.1 3.8,13.3 V10.7 L2.1,8.9 4.1,5.5 6.4,6.3 8.4,5.4 Z M12,9 A3,3 0 1 1 11.99,9 Z"},
+      {"chevron","M9,6 L15,12 9,18"},
+      {"plus","M12,5 V19 M5,12 H19"},
+      {"arrow","M4,12 H20 M14,6 L20,12 14,18"},
+      {"globe","M12,3 A9,9 0 1 1 11.99,3 Z M3,12 H21 M12,3 C6,7 6,17 12,21 C18,17 18,7 12,3"},
+      {"chain","M9,15 L15,9 M8,16 L6,18 A3,3 0 0 1 2,14 L7,9 A3,3 0 0 1 11,9 M16,8 L18,6 A3,3 0 0 1 22,10 L17,15 A3,3 0 0 1 13,15"},
       {"screen","M3,5 H21 V16 H3 Z M8,20 H16 M12,16 V20"},
       {"join","M4,5 H12 M4,5 V19 H12 M10,12 H21 M17,8 L21,12 17,16"},
       {"sliders","M4,6 H20 M4,12 H20 M4,18 H20 M8,3 V9 M15,9 V15 M10,15 V21"},
@@ -390,29 +408,32 @@ sealed partial class Dashboard:Window {
     System.Windows.Automation.AutomationProperties.SetName(button,label);
   }
   FrameworkElement CardTitle(string text,string key){
-    var emblem=new Border{Child=MakeIcon(key,21),Width=42,Height=42,CornerRadius=new CornerRadius(12),
+    var emblem=new Border{Child=MakeIcon(key,16),Width=27,Height=27,CornerRadius=new CornerRadius(7),
       BorderThickness=new Thickness(1),Margin=new Thickness(0,0,12,0)};
     emblem.SetResourceReference(Border.BackgroundProperty,"LinkInputBg");
     emblem.SetResourceReference(Border.BorderBrushProperty,"LinkBorder");
-    var label=Text(text,21,ink,true);label.VerticalAlignment=VerticalAlignment.Center;
-    return Row(emblem,label);
+    var label=Text(text,15,ink,true);label.Margin=new Thickness(0,8,0,3);
+    emblem.HorizontalAlignment=HorizontalAlignment.Left;
+    var column=new StackPanel();column.Children.Add(emblem);column.Children.Add(label);return column;
   }
   FrameworkElement LocalHint(){
     var symbol=MakeIcon("shield",15);symbol.Margin=new Thickness(0,1,7,0);symbol.VerticalAlignment=VerticalAlignment.Top;
     var description=Text(relayEndpoint==null?"Только локальная сеть или частный VPN. Сеанс начинается после подтверждения.":
-      "Локальная сеть, частный VPN или закрытый интернет-режим. Сеанс начинается после подтверждения.",12,dim);
+      "Управление включается только после разрешения на принимающем ПК.",12,dim);
     description.Margin=new Thickness(0);
     var line=new DockPanel{Margin=new Thickness(0,0,0,2)};
     DockPanel.SetDock(symbol,Dock.Left);line.Children.Add(symbol);line.Children.Add(description);
-    return line;
+    var pane=new Border{Child=line,Padding=new Thickness(10,7,10,7),CornerRadius=new CornerRadius(8),BorderThickness=new Thickness(1)};
+    pane.SetResourceReference(Border.BackgroundProperty,"LinkInputBg");pane.SetResourceReference(Border.BorderBrushProperty,"LinkBorder");
+    return pane;
   }
   Button Btn(string label,Action click,bool primary=false,bool end=false){
-    var b=new Button{Content=label,Padding=new Thickness(15,9,15,9),Margin=new Thickness(0,6,8,4),MinHeight=38,
+    var b=new Button{Content=label,Padding=new Thickness(12,6,12,6),Margin=new Thickness(0,6,8,4),MinHeight=35,
       FontWeight=FontWeights.SemiBold,HorizontalContentAlignment=HorizontalAlignment.Center};
     b.Style=(Style)FindResource(end?"LinkDanger":primary?"LinkPrimary":"LinkButton");
     b.Click+=(s,e)=>click();return b;
   }
-  Border Card(StackPanel p){var b=new Border{Child=p,CornerRadius=new CornerRadius(15),Padding=new Thickness(19),Margin=new Thickness(0,5,0,7),BorderThickness=new Thickness(1)};b.SetResourceReference(Border.BackgroundProperty,"LinkCard");b.SetResourceReference(Border.BorderBrushProperty,"LinkBorder");return b;}
+  Border Card(StackPanel p){var b=new Border{Child=p,CornerRadius=new CornerRadius(10),Padding=new Thickness(13),Margin=new Thickness(0,5,0,7),BorderThickness=new Thickness(1)};b.SetResourceReference(Border.BackgroundProperty,"LinkCard");b.SetResourceReference(Border.BorderBrushProperty,"LinkBorder");return b;}
   StackPanel Row(params UIElement[] es){var p=new StackPanel{Orientation=Orientation.Horizontal};foreach(var e in es)p.Children.Add(e);return p;}
   WrapPanel Wrap(params UIElement[] es){var p=new WrapPanel();foreach(var e in es)p.Children.Add(e);return p;}
   void Collapse(UIElement v){v.Visibility=Visibility.Collapsed;}
@@ -432,51 +453,75 @@ sealed partial class Dashboard:Window {
     catch(IOException){return null;}
     catch(UnauthorizedAccessException){return null;}
   }
-  public Dashboard():this(ReadPilotEndpoint()){}
-  Dashboard(LinkRelayEndpoint endpoint){
+  public Dashboard():this(ReadPilotEndpoint(),defaultThemeFile){}
+  internal Dashboard(string previewThemeFile):this(ReadPilotEndpoint(),previewThemeFile){}
+  Dashboard(LinkRelayEndpoint endpoint,string appearanceFile){
+    themeFile=appearanceFile;
     relayEndpoint=endpoint;
-    Title="Link · Удалённая помощь";Width=920;Height=640;MinWidth=570;MinHeight=185;WindowStartupLocation=initialLocation;
-    SetupAppearance();FontFamily=new FontFamily("Segoe UI");FontSize=14;UseLayoutRounding=true;
+    Title="Link · Удалённая помощь";Width=648;Height=525;MinWidth=420;MinHeight=300;WindowStartupLocation=initialLocation;
+    SetupAppearance();FontFamily=new FontFamily("Segoe UI");FontSize=13;UseLayoutRounding=true;
     Content=shell;
-    basePage=new StackPanel{Margin=new Thickness(28,16,28,18)};
-    homeScroll=new ScrollViewer{Content=basePage,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
-    shell.Children.Add(homeScroll);
-    var mast=new DockPanel{LastChildFill=true};
-    var appearance=Selection("Оформление");appearance.MinWidth=148;appearance.Margin=new Thickness(6,0,0,4);
-    appearance.Items.Add("Графит");appearance.Items.Add("Синий");appearance.Items.Add("Мята");
+    basePage=new StackPanel{Margin=new Thickness(24,18,24,12)};
+    homeScroll=new ScrollViewer{Content=basePage,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
+    shell.Children.Add(homeFrame);
+    var footer=new DockPanel{LastChildFill=true,MinHeight=58};
+    footer.SetResourceReference(Panel.BackgroundProperty,"LinkCard");
+    var footerBorder=new Border{Child=footer,BorderThickness=new Thickness(0,1,0,0),Padding=new Thickness(23,0,23,0)};
+    footerBorder.SetResourceReference(Border.BackgroundProperty,"LinkCard");
+    footerBorder.SetResourceReference(Border.BorderBrushProperty,"LinkBorder");
+    DockPanel.SetDock(footerBorder,Dock.Bottom);homeFrame.Children.Add(footerBorder);homeFrame.Children.Add(homeScroll);
+    var how=Btn("Как подключиться",()=>MessageBox.Show(this,
+      "На компьютере, которому нужна помощь, создай код. Передай его тому, кому доверяешь. На втором ПК введи код и дождись подтверждения. Без явного согласия экран не передаётся.",
+      "Как подключиться · Link",MessageBoxButton.OK,MessageBoxImage.Information));
+    LabelButton(how,"Как подключиться","chevron");
+    how.VerticalAlignment=VerticalAlignment.Center;how.Margin=new Thickness(10,0,0,0);
+    DockPanel.SetDock(how,Dock.Right);footer.Children.Add(how);
+    status=Text("Активных сеансов нет",12,dim);status.VerticalAlignment=VerticalAlignment.Center;footer.Children.Add(status);
+    var mast=new DockPanel{LastChildFill=true,Margin=new Thickness(0,0,0,14)};
+    var settings=new StackPanel{Visibility=Visibility.Collapsed};
+    shareSettings=Btn("",()=>SetShareOptions(settings.Visibility!=Visibility.Visible));
+    shareSettings.Content=MakeIcon("gear",17,"LinkDim");shareSettings.Width=35;shareSettings.Padding=new Thickness(0);
+    shareSettings.Margin=new Thickness(10,0,0,0);shareSettings.VerticalAlignment=VerticalAlignment.Top;
+    shareSettings.ToolTip="Настройки Link";
+    System.Windows.Automation.AutomationProperties.SetName(shareSettings,"Настройки Link");
+    DockPanel.SetDock(shareSettings,Dock.Right);mast.Children.Add(shareSettings);
+    var heading=new StackPanel();
+    var title=Text("Удалённая помощь",30,ink,true);title.Margin=new Thickness(0);
+    heading.Children.Add(title);
+    heading.Children.Add(Text("Подключение по одноразовому коду.",13,dim));
+    mast.Children.Add(heading);basePage.Children.Add(mast);
+    shareOptions=settings;
+    var settingsCard=Card(shareOptions);Collapse(settingsCard);basePage.Children.Add(settingsCard);
+    appearance=Selection("Тема Link");appearance.Items.Add("Тёмная");appearance.Items.Add("Светлая");
     appearance.SelectedIndex=PreferredTheme();
     appearance.SelectionChanged+=(sender,eventArgs)=>{if(appearance.SelectedIndex>=0){Palette(appearance.SelectedIndex);ApplyCaption();StoreTheme(appearance.SelectedIndex);}};
-    var choice=Row(Text("Тема",12,dim),appearance);choice.VerticalAlignment=VerticalAlignment.Center;
-    DockPanel.SetDock(choice,Dock.Right);mast.Children.Add(choice);mast.Children.Add(Text("LINK   /   "+LinkUpdate.Current.ToString(3)+"  ·  WINDOWS",12,teal,true));
-    basePage.Children.Add(mast);
-    basePage.Children.Add(Text("Помощь на расстоянии",34,ink,true));
-    basePage.Children.Add(Text("Выбери, на чьём компьютере нужна помощь.",15,dim));
-    var home=new Grid{Margin=new Thickness(0,12,0,9)};
+    shareOptions.Children.Add(Text("Тема",12,dim,true));shareOptions.Children.Add(appearance);
+    var routeLabel=Text("Подключение",12,ink,true);basePage.Children.Add(routeLabel);
+    connectionMode=Selection("Тип подключения");
+    connectionMode.Items.Add("Локальная сеть или частный VPN");
+    if(relayEndpoint!=null)connectionMode.Items.Add("Через интернет");
+    connectionMode.SelectedIndex=relayEndpoint==null?0:1;
+    internetSegment=Btn("Через интернет",()=>connectionMode.SelectedIndex=1);
+    LabelButton(internetSegment,"Через интернет","globe");
+    if(relayEndpoint==null)Collapse(internetSegment);
+    lanSegment=Btn("Локальная сеть",()=>connectionMode.SelectedIndex=0);
+    foreach(var segment in new[]{internetSegment,lanSegment}){segment.Margin=new Thickness(0,0,3,0);segment.MinHeight=29;segment.BorderBrush=Brushes.Transparent;}
+    var segmentRow=Row(internetSegment,lanSegment);
+    var segmentShell=new Border{Child=segmentRow,Padding=new Thickness(3),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(8),HorizontalAlignment=HorizontalAlignment.Left};
+    segmentShell.SetResourceReference(Border.BackgroundProperty,"LinkInputBg");
+    segmentShell.SetResourceReference(Border.BorderBrushProperty,"LinkBorder");basePage.Children.Add(segmentShell);
+    var home=new Grid{Margin=new Thickness(0,8,0,5)};
     home.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
-    home.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(14)});
+    home.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(12)});
     home.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
     var share=new StackPanel();
     share.Children.Add(CardTitle("Получить помощь","screen"));
-    share.Children.Add(Text("Создай код и отправь его человеку, которому доверяешь. Без твоего разрешения экран не виден.",14,dim));
-    hostGo=Btn("Создать приглашение",async()=>await StartHost(),true);
-    LabelButton(hostGo,"Создать приглашение","screen");hostGo.Margin=new Thickness(0,16,0,0);
+    share.Children.Add(Text("Создай код и отправь его только тому, кому доверяешь.",13,dim));
+    hostGo=Btn("Создать код",async()=>await StartHost(),true);
+    LabelButton(hostGo,"Создать код","plus");hostGo.Margin=new Thickness(0,8,0,0);
     share.Children.Add(hostGo);
-    shareOptions=new StackPanel{Margin=new Thickness(0,8,0,0),Visibility=Visibility.Collapsed};
-    shareSettings=Btn("Настройки показа",()=>SetShareOptions(shareOptions.Visibility!=Visibility.Visible));
-    LabelButton(shareSettings,"Настройки показа","sliders");
-    shareSettings.Margin=new Thickness(0,9,0,0);shareSettings.HorizontalAlignment=HorizontalAlignment.Left;
-    share.Children.Add(shareSettings);
-    connectionMode=Selection("Тип подключения");
-    connectionMode.Items.Add("Локальная сеть или частный VPN");
-    if(relayEndpoint!=null){
-      connectionMode.Items.Add("Через интернет");
-      int spot=share.Children.IndexOf(hostGo);
-      share.Children.Insert(spot,Text("Тип подключения",12,dim));share.Children.Insert(spot+1,connectionMode);
-    }
-    connectionMode.SelectedIndex=relayEndpoint==null?0:1;
-    pilotHint=Text("Закрытый тест. На обоих ПК нужна настроенная тестовая версия Link. Ты всё равно подтверждаешь сеанс на этом ПК.",12,dim);
-    pilotHint.Visibility=Visibility.Collapsed;
-    if(relayEndpoint!=null)share.Children.Insert(share.Children.IndexOf(hostGo),pilotHint);
+    pilotHint=Text("Используется интернет. Человек у принимающего компьютера всё равно подтверждает доступ.",12,dim);
+    if(relayEndpoint!=null)shareOptions.Children.Add(pilotHint);
     localNetworkOptions=new StackPanel();
     shareOptions.Children.Add(localNetworkOptions);
     localNetworkOptions.Children.Add(Text("Частная сеть",12,dim));
@@ -502,14 +547,22 @@ sealed partial class Dashboard:Window {
     };
     shareOptions.Children.Add(adaptivePicture);
     connectionMode.SelectionChanged+=(sender,eventArgs)=>UpdateConnectionMode();
-    share.Children.Add(shareOptions);
+
     var connect=new StackPanel();
-    connect.Children.Add(CardTitle("Помочь другому","join"));
-    connect.Children.Add(Text("Попроси код из Link. Вставь его и дождись, пока владелец второго ПК подтвердит доступ.",14,dim));
-    connect.Children.Add(Text("Код приглашения",12,dim));
-    code=Input("Вставить приглашение");connect.Children.Add(code);
-    guestGo=Btn("Подключиться",async()=>await StartGuest(),true);LabelButton(guestGo,"Подключиться","join");
-    guestGo.Margin=new Thickness(0,6,0,0);connect.Children.Add(guestGo);
+    connect.Children.Add(CardTitle("Помочь другому","chain"));
+    connect.Children.Add(Text("Введи код, который прислал друг.",13,dim));
+    code=Input("Вставить приглашение");code.Margin=new Thickness(0);
+    code.MinHeight=35;
+    var field=new Grid();
+    field.Children.Add(code);
+    var cue=Text("Код",14,dim,true);cue.IsHitTestVisible=false;cue.VerticalAlignment=VerticalAlignment.Center;
+    cue.Margin=new Thickness(10,0,0,0);field.Children.Add(cue);
+    code.TextChanged+=(s,e)=>cue.Visibility=code.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
+    guestGo=Btn("",async()=>await StartGuest());guestGo.Content=MakeIcon("arrow",16,"LinkText");
+    guestGo.ToolTip="Подключиться";System.Windows.Automation.AutomationProperties.SetName(guestGo,"Подключиться");
+    guestGo.Margin=new Thickness(8,0,0,0);guestGo.Width=35;guestGo.Padding=new Thickness(0);
+    var entry=new DockPanel{Margin=new Thickness(0,8,0,0)};
+    DockPanel.SetDock(guestGo,Dock.Right);entry.Children.Add(guestGo);entry.Children.Add(field);connect.Children.Add(entry);
     code.KeyDown+=(s,e)=>{if(e.Key==Key.Enter&&guestGo.IsEnabled){e.Handled=true;guestGo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}};
     var shareCard=Card(share);var guestCard=Card(connect);
     Grid.SetColumn(shareCard,0);Grid.SetColumn(guestCard,2);
@@ -517,12 +570,12 @@ sealed partial class Dashboard:Window {
     home.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
     home.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
     home.SizeChanged+=(s,e)=>{
-      bool narrow=e.NewSize.Width<610;
+      bool narrow=e.NewSize.Width<465;
       Grid.SetRow(guestCard,narrow?1:0);Grid.SetColumn(guestCard,narrow?0:2);
       Grid.SetColumnSpan(shareCard,narrow?3:1);Grid.SetColumnSpan(guestCard,narrow?3:1);
     };
-    status=Text("Входящие подключения выключены",14,teal,true);basePage.Children.Add(status);
     basePage.Children.Add(LocalHint());
+
     hostPage=new StackPanel{Margin=new Thickness(24,12,24,10)};Collapse(hostPage);
     hostScroll=new ScrollViewer{Content=hostPage,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Visibility=Visibility.Collapsed};
     shell.Children.Add(hostScroll);
@@ -541,7 +594,8 @@ sealed partial class Dashboard:Window {
     viewApprove=Btn("Только просмотр",()=>Grant(1),true);LabelButton(viewApprove,"Только просмотр","eye");
     controlApprove=Btn("Разрешить управление",()=>Grant(2));LabelButton(controlApprove,"Разрешить управление","keys");
     dismiss=Btn("Отклонить",()=>Grant(0));LabelButton(dismiss,"Отклонить","deny");
-    audioApprove=new CheckBox{Content="Передавать звук компьютера (не микрофон)",Foreground=ink,Margin=new Thickness(0,8,0,9),IsChecked=false};
+    audioApprove=new CheckBox{Content="Передавать звук компьютера (не микрофон)",Margin=new Thickness(0,8,0,9),IsChecked=false};
+    audioApprove.SetResourceReference(Control.ForegroundProperty,"LinkText");
     audioApprove.Visibility=Visibility.Collapsed;
     options.Children.Add(audioApprove);
     options.Children.Add(Wrap(viewApprove,controlApprove,dismiss));approval.Children.Add(Card(options));hostPage.Children.Add(approval);
@@ -591,13 +645,16 @@ sealed partial class Dashboard:Window {
   }
   void SetShareOptions(bool open){
     shareOptions.Visibility=open?Visibility.Visible:Visibility.Collapsed;
-    LabelButton(shareSettings,open?"Скрыть настройки показа":"Настройки показа","sliders");
+    var container=shareOptions.Parent as Border;if(container!=null)container.Visibility=shareOptions.Visibility;
+    shareSettings.ToolTip=open?"Скрыть настройки Link":"Настройки Link";
   }
   void UpdateConnectionMode(){
     var internet=InternetSelected;
     localNetworkOptions.Visibility=internet?Visibility.Collapsed:Visibility.Visible;
     pilotHint.Visibility=internet?Visibility.Visible:Visibility.Collapsed;
-    LabelButton(hostGo,internet?"Создать код для интернет-режима":"Создать приглашение","screen");
+    LabelButton(hostGo,"Создать код","plus");
+    lanSegment.SetResourceReference(Control.BackgroundProperty,internet?"LinkInputBg":"LinkSelected");
+    internetSegment.SetResourceReference(Control.BackgroundProperty,internet?"LinkSelected":"LinkInputBg");
     hostGo.IsEnabled=life==null&&(internet||network.SelectedIndex>=0);
   }
   void ResizePreview(){
@@ -636,7 +693,8 @@ sealed partial class Dashboard:Window {
     if(!closing&&!Dispatcher.HasShutdownStarted)Dispatcher.BeginInvoke(new Action(()=>{if(!closing)x();}));
   }
   void Show(UIElement page){
-    Collapse(basePage);Collapse(hostPage);Collapse(hostScroll);Collapse(watchPage);Reveal(page);if(page==hostPage)Reveal(hostScroll);
+    Collapse(homeFrame);Collapse(basePage);Collapse(hostPage);Collapse(hostScroll);Collapse(watchPage);
+    Reveal(page);if(page==hostPage)Reveal(hostScroll);if(page==basePage)Reveal(homeFrame);
   }
   void CopyInvite(){
     if(host==null||String.IsNullOrEmpty(invitation.Text))return;

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Diagnostics;
 using System.Reflection;
@@ -35,7 +35,7 @@ sealed partial class Dashboard {
     var commands=new WrapPanel();commands.Children.Add(updateRun);commands.Children.Add(releases);content.Children.Add(commands);
     updateOpen=Btn("Обновления · "+LinkUpdate.Current.ToString(3),()=>{if(card.Visibility==Visibility.Visible)Collapse(card);else Reveal(card);});
     updateOpen.HorizontalAlignment=HorizontalAlignment.Left;
-    basePage.Children.Add(updateOpen);basePage.Children.Add(card);
+    shareOptions.Children.Add(updateOpen);shareOptions.Children.Add(card);
     bool writing=false;
     box.Click+=(s,e)=>{
       if(writing)return;

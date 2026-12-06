@@ -18,3 +18,10 @@
 !/.github/workflows/
 /.github/workflows/*
 !/.github/workflows/link-macos.yml
+
+!/branding/
+/branding/*
+!/branding/Link.svg
+!/branding/Link.png
+!/branding/download-macos.svg
+!/branding/download-windows.svg
